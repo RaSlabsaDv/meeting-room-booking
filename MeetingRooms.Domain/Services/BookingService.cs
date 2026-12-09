@@ -14,8 +14,10 @@ public sealed class BookingService(
     {
         var booking = Booking.Create(roomId, title, start, end);
 
-        if (!await rooms.ExistsAsync(roomId, ct))
-            throw new NotFoundException(nameof(Room), roomId);
+        var room = await rooms.GetByIdAsync(roomId, ct)
+            ?? throw new NotFoundException(nameof(Room), roomId);
+
+        room.EnsureAvailableForBooking();
 
         if (await bookings.HasActiveOverlapAsync(roomId, booking.Start, booking.End, ct))
             throw new BookingConflictException(roomId, booking.Start, booking.End);

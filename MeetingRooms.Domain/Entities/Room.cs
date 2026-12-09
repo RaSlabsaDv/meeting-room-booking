@@ -33,4 +33,10 @@ public sealed class Room
 
         return new Room(name, capacity, location);
     }
+
+    public void EnsureAvailableForBooking()
+    {
+        if (!IsActive)
+            throw new RoomUnavailableException(Id);
+    }
 }
