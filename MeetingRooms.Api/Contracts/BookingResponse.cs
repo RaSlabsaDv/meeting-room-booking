@@ -1,0 +1,22 @@
+using MeetingRooms.Domain.Entities;
+
+namespace MeetingRooms.Api.Contracts;
+
+public sealed record BookingResponse(
+    int Id,
+    int RoomId,
+    string Title,
+    DateTimeOffset Start,
+    DateTimeOffset End,
+    string Status,
+    DateTimeOffset? CancelledAt)
+{
+    public static BookingResponse FromEntity(Booking booking) => new(
+        booking.Id,
+        booking.RoomId,
+        booking.Title,
+        booking.Start,
+        booking.End,
+        booking.Status.ToString(),
+        booking.CancelledAt);
+}
