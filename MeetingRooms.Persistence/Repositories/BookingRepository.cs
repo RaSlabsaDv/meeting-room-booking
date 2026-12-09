@@ -1,0 +1,39 @@
+using MeetingRooms.Domain.Abstractions;
+using MeetingRooms.Domain.Entities;
+using MeetingRooms.Domain.Enums;
+using Microsoft.EntityFrameworkCore;
+
+namespace MeetingRooms.Persistence.Repositories;
+
+public sealed class BookingRepository(AppDbContext db) : IBookingRepository
+{
+    public Task<Booking?> GetByIdAsync(int id, CancellationToken ct = default) =>
+        db.Bookings.FirstOrDefaultAsync(b => b.Id == id, ct);
+
+    public Task<bool> HasActiveOverlapAsync(
+        int roomId, DateTimeOffset start, DateTimeOffset end, CancellationToken ct = default) =>
+        db.Bookings.AnyAsync(b =>
+            b.RoomId == roomId &&
+            b.Status == BookingStatus.Active &&
+            b.Start < end &&
+            start < b.End,
+            ct);
+
+    public async Task<IReadOnlyList<Booking>> GetActiveForRoomInRangeAsync(
+        int roomId, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default) =>
+        await db.Bookings
+            .AsNoTracking()
+            .Where(b =>
+                b.RoomId == roomId &&
+                b.Status == BookingStatus.Active &&
+                b.Start < to &&
+                b.End > from)
+            .OrderBy(b => b.Start)
+            .ToListAsync(ct);
+
+    public async Task AddAsync(Booking booking, CancellationToken ct = default) =>
+        await db.Bookings.AddAsync(booking, ct);
+
+    public Task SaveChangesAsync(CancellationToken ct = default) =>
+        db.SaveChangesAsync(ct);
+}
