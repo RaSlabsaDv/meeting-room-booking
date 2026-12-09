@@ -9,6 +9,10 @@ public sealed class BookingService(
     IRoomRepository rooms,
     TimeProvider timeProvider) : IBookingService
 {
+    public async Task<Booking> GetByIdAsync(int bookingId, CancellationToken ct = default) =>
+        await bookings.GetByIdAsync(bookingId, ct)
+            ?? throw new NotFoundException(nameof(Booking), bookingId);
+
     public async Task<Booking> CreateAsync(
         int roomId, string title, DateTimeOffset start, DateTimeOffset end, CancellationToken ct = default)
     {
