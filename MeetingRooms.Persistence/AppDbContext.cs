@@ -1,0 +1,13 @@
+using MeetingRooms.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
+
+namespace MeetingRooms.Persistence;
+
+public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
+{
+    public DbSet<Room> Rooms => Set<Room>();
+    public DbSet<Booking> Bookings => Set<Booking>();
+
+    protected override void OnModelCreating(ModelBuilder b) =>
+        b.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
+}
