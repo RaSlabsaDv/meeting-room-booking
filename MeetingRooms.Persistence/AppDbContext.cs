@@ -1,4 +1,5 @@
 using MeetingRooms.Domain.Entities;
+using MeetingRooms.Persistence.Seed;
 using Microsoft.EntityFrameworkCore;
 
 namespace MeetingRooms.Persistence;
@@ -9,5 +10,6 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<Booking> Bookings => Set<Booking>();
 
     protected override void OnModelCreating(ModelBuilder b) =>
-        b.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
+        b.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly)
+         .SeedRooms();
 }
