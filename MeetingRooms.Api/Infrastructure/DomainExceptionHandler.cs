@@ -1,4 +1,3 @@
-using FluentValidation;
 using MeetingRooms.Domain.Exceptions;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
@@ -14,7 +13,7 @@ public sealed class DomainExceptionHandler(
     {
         var problem = exception switch
         {
-            ValidationException ex => CreateValidationProblem(ex),
+            FluentValidation.ValidationException ex => CreateValidationProblem(ex),
             DomainValidationException => Problem(StatusCodes.Status400BadRequest, "Validation failed", exception.Message),
             NotFoundException => Problem(StatusCodes.Status404NotFound, "Resource not found", exception.Message),
             BookingConflictException => Problem(StatusCodes.Status409Conflict, "Booking conflict", exception.Message),
@@ -46,7 +45,7 @@ public sealed class DomainExceptionHandler(
         Detail = detail
     };
 
-    private static ValidationProblemDetails CreateValidationProblem(ValidationException exception)
+    private static ValidationProblemDetails CreateValidationProblem(FluentValidation.ValidationException exception)
     {
         var errors = exception.Errors
             .GroupBy(e => e.PropertyName)
