@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="MeetingRooms.Api/MeetingRooms.Api.csproj" />
+  <Project Path="MeetingRooms.Domain/MeetingRooms.Domain.csproj" />
+  <Project Path="MeetingRooms.Persistence/MeetingRooms.Persistence.csproj" />
+</Solution>
