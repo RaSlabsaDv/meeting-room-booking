@@ -4,6 +4,7 @@ using MeetingRooms.Api.Infrastructure;
 using MeetingRooms.Domain;
 using MeetingRooms.Domain.Abstractions;
 using MeetingRooms.Domain.Options;
+using MeetingRooms.Integrations;
 using MeetingRooms.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -27,7 +28,8 @@ builder.Services.AddOptions<BookingOptions>()
 
 builder.Services
     .AddDomain()
-    .AddPersistence(builder.Configuration);
+    .AddPersistence(builder.Configuration)
+    .AddIntegrations();
 
 var app = builder.Build();
 

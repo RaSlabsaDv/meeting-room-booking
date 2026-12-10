@@ -19,6 +19,7 @@ public sealed class DomainExceptionHandler(
             NotFoundException => Problem(StatusCodes.Status404NotFound, "Resource not found", exception.Message),
             BookingConflictException => Problem(StatusCodes.Status409Conflict, "Booking conflict", exception.Message),
             PaymentWindowExpiredException => Problem(StatusCodes.Status409Conflict, "Payment window expired", exception.Message),
+            InvalidPaymentStateException => Problem(StatusCodes.Status409Conflict, "Invalid payment state", exception.Message),
             InvalidBookingStateException => Problem(StatusCodes.Status409Conflict, "Invalid booking state", exception.Message),
             RoomUnavailableException => Problem(StatusCodes.Status409Conflict, "Room unavailable", exception.Message),
             _ => null

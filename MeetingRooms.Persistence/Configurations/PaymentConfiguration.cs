@@ -1,0 +1,48 @@
+using MeetingRooms.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+namespace MeetingRooms.Persistence.Configurations;
+
+public sealed class PaymentConfiguration : IEntityTypeConfiguration<Payment>
+{
+    public void Configure(EntityTypeBuilder<Payment> builder)
+    {
+        builder.ToTable("payments", t =>
+            t.HasCheckConstraint("ck_payments_amount_positive", "\"AmountEur\" > 0"));
+
+        builder.HasKey(p => p.Id);
+        builder.Property(p => p.Id).UseIdentityByDefaultColumn();
+
+        builder.Property(p => p.Provider)
+            .IsRequired()
+            .HasMaxLength(50);
+
+        builder.Property(p => p.ProviderPaymentId)
+            .IsRequired()
+            .HasMaxLength(200);
+
+        builder.Property(p => p.AmountEur)
+            .IsRequired()
+            .HasPrecision(10, 2);
+
+        builder.Property(p => p.Status)
+            .IsRequired()
+            .HasConversion<string>()
+            .HasMaxLength(20);
+
+        builder.Property(p => p.ProviderTransactionId)
+            .HasMaxLength(200);
+
+        builder.Property(p => p.CreatedAt).IsRequired();
+        builder.Property(p => p.CompletedAt);
+
+        builder.HasOne<Booking>()
+            .WithMany()
+            .HasForeignKey(p => p.BookingId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        // Webhooks look payments up by the provider's id; it is unique only within one provider.
+        builder.HasIndex(p => new { p.Provider, p.ProviderPaymentId }).IsUnique();
+    }
+}
