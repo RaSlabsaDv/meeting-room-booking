@@ -37,7 +37,8 @@ public sealed class PaidBookingsApiTests(MeetingRoomsApiFactory factory) : IClas
     public async Task CreateBooking_InPaidRoom_IsPendingPaymentWithPriceAndExpiry()
     {
         var request = new CreateBookingRequest(
-            PaidRoomId, "Paid meeting", At(new DateOnly(2030, 4, 2), 9), At(new DateOnly(2030, 4, 2), 10).AddMinutes(30));
+            PaidRoomId, "Paid meeting", At(new DateOnly(2030, 4, 2), 9), At(new DateOnly(2030, 4, 2), 10).AddMinutes(30),
+            Amount: 30.00m, Currency: "EUR");
 
         var response = await _client.PostAsJsonAsync("/api/bookings", request);
 
@@ -111,8 +112,11 @@ public sealed class PaidBookingsApiTests(MeetingRoomsApiFactory factory) : IClas
         response.StatusCode.Should().Be(HttpStatusCode.Created);
     }
 
+    // Paid rooms get an amount that covers any booking made here.
     private static CreateBookingRequest Request(int roomId, DateOnly date, int from, int to) =>
-        new(roomId, $"Meeting {date:yyyy-MM-dd} {from:00}-{to:00}", At(date, from), At(date, to));
+        new(roomId, $"Meeting {date:yyyy-MM-dd} {from:00}-{to:00}", At(date, from), At(date, to),
+            Amount: roomId == PaidRoomId ? 100m : null,
+            Currency: roomId == PaidRoomId ? "EUR" : null);
 
     private static DateTimeOffset At(DateOnly date, int hour) =>
         new(date.ToDateTime(new TimeOnly(hour, 0)), TimeSpan.Zero);

@@ -169,7 +169,9 @@ public sealed class PaymentsApiTests(MeetingRoomsApiFactory factory) : IClassFix
             PaidRoomId,
             $"Paid meeting {date:yyyy-MM-dd}",
             new DateTimeOffset(date.ToDateTime(new TimeOnly(9, 0)), TimeSpan.Zero),
-            new DateTimeOffset(date.ToDateTime(new TimeOnly(10, 0)), TimeSpan.Zero));
+            new DateTimeOffset(date.ToDateTime(new TimeOnly(10, 0)), TimeSpan.Zero),
+            Amount: 20.00m,
+            Currency: "EUR");
 
         var response = await client.PostAsJsonAsync("/api/bookings", request);
         response.StatusCode.Should().Be(HttpStatusCode.Created);
