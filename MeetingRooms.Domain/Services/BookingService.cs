@@ -7,6 +7,7 @@ namespace MeetingRooms.Domain.Services;
 public sealed class BookingService(
     IBookingRepository bookings,
     IRoomRepository rooms,
+    ICurrentUser currentUser,
     TimeProvider timeProvider) : IBookingService
 {
     public async Task<Booking> GetByIdAsync(int bookingId, CancellationToken ct = default) =>
@@ -16,7 +17,7 @@ public sealed class BookingService(
     public async Task<Booking> CreateAsync(
         int roomId, string title, DateTimeOffset start, DateTimeOffset end, CancellationToken ct = default)
     {
-        var booking = Booking.Create(roomId, title, start, end);
+        var booking = Booking.Create(roomId, currentUser.UserId, title, start, end);
 
         var room = await rooms.GetByIdAsync(roomId, ct)
             ?? throw new NotFoundException(nameof(Room), roomId);
@@ -36,6 +37,9 @@ public sealed class BookingService(
     {
         var booking = await bookings.GetByIdAsync(bookingId, ct)
             ?? throw new NotFoundException(nameof(Booking), bookingId);
+
+        if (booking.UserId != currentUser.UserId && !currentUser.IsAdmin)
+            throw new ForbiddenException($"Booking {bookingId} can be cancelled only by its owner or an admin.");
 
         booking.Cancel(timeProvider.GetUtcNow());
         await bookings.SaveChangesAsync(ct);

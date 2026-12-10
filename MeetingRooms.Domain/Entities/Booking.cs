@@ -7,6 +7,7 @@ public sealed class Booking
 {
     public int Id { get; private set; }
     public int RoomId { get; private set; }
+    public int UserId { get; private set; }
     public string Title { get; private set; } = null!;
     public DateTimeOffset Start { get; private set; }
     public DateTimeOffset End { get; private set; }
@@ -15,19 +16,23 @@ public sealed class Booking
 
     private Booking() { }
 
-    private Booking(int roomId, string title, DateTimeOffset start, DateTimeOffset end)
+    private Booking(int roomId, int userId, string title, DateTimeOffset start, DateTimeOffset end)
     {
         RoomId = roomId;
+        UserId = userId;
         Title = title;
         Start = start;
         End = end;
         Status = BookingStatus.Active;
     }
 
-    public static Booking Create(int roomId, string title, DateTimeOffset start, DateTimeOffset end)
+    public static Booking Create(int roomId, int userId, string title, DateTimeOffset start, DateTimeOffset end)
     {
         if (roomId <= 0)
             throw new DomainValidationException("Room id must be a positive number.");
+
+        if (userId <= 0)
+            throw new DomainValidationException("User id must be a positive number.");
 
         if (string.IsNullOrWhiteSpace(title))
             throw new DomainValidationException("Booking title is required.");
@@ -35,7 +40,7 @@ public sealed class Booking
         if (end <= start)
             throw new DomainValidationException("Booking end must be strictly after its start.");
 
-        return new Booking(roomId, title.Trim(), start.ToUniversalTime(), end.ToUniversalTime());
+        return new Booking(roomId, userId, title.Trim(), start.ToUniversalTime(), end.ToUniversalTime());
     }
 
     public void Cancel(DateTimeOffset nowUtc)
