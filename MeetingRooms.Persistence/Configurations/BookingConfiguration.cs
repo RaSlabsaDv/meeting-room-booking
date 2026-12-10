@@ -1,4 +1,5 @@
 using MeetingRooms.Domain.Entities;
+using MeetingRooms.Domain.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -25,6 +26,13 @@ public sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
 
         builder.Property(b => b.PriceEur)
             .HasPrecision(10, 2);
+
+        builder.Property(b => b.OriginalAmount).HasPrecision(18, 2);
+        builder.Property(b => b.OriginalCurrency).HasMaxLength(3);
+        builder.Property(b => b.AmountEur).HasPrecision(18, 2);
+        builder.Property(b => b.ExchangeRate).HasPrecision(18, CurrencyConverter.RateDecimals);
+        builder.Property(b => b.ExchangeRateDate);
+        builder.Property(b => b.ExchangeRateSource).HasMaxLength(50);
 
         builder.Property(b => b.Status)
             .IsRequired()

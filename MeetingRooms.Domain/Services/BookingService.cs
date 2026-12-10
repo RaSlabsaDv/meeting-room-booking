@@ -9,6 +9,7 @@ namespace MeetingRooms.Domain.Services;
 public sealed class BookingService(
     IBookingRepository bookings,
     IRoomRepository rooms,
+    CurrencyConverter currencyConverter,
     ICurrentUser currentUser,
     TimeProvider timeProvider,
     IOptions<BookingOptions> options) : IBookingService
@@ -18,18 +19,30 @@ public sealed class BookingService(
             ?? throw new NotFoundException(nameof(Booking), bookingId);
 
     public async Task<Booking> CreateAsync(
-        int roomId, string title, DateTimeOffset start, DateTimeOffset end, CancellationToken ct = default)
+        int roomId, string title, DateTimeOffset start, DateTimeOffset end,
+        decimal? amount = null, string? currency = null, CancellationToken ct = default)
     {
         var room = await rooms.GetByIdAsync(roomId, ct)
             ?? throw new NotFoundException(nameof(Room), roomId);
 
         room.EnsureAvailableForBooking();
 
-        var now = timeProvider.GetUtcNow();
-        var booking = Booking.Create(room, currentUser.UserId, title, start, end, now + options.Value.PaymentWindow);
+        if (room.IsPaid && (amount is null || string.IsNullOrWhiteSpace(currency)))
+            throw new DomainValidationException("Amount and currency are required to book a paid room.");
 
-        if (await bookings.HasActiveOverlapAsync(roomId, booking.Start, booking.End, now, ct))
-            throw new BookingConflictException(roomId, booking.Start, booking.End);
+        Booking.EnsureValidPeriod(start, end);
+        var now = timeProvider.GetUtcNow();
+
+        // The cheap database check goes before the external rate call.
+        if (await bookings.HasActiveOverlapAsync(roomId, start.ToUniversalTime(), end.ToUniversalTime(), now, ct))
+            throw new BookingConflictException(roomId, start.ToUniversalTime(), end.ToUniversalTime());
+
+        var offeredAmount = room.IsPaid
+            ? await currencyConverter.ConvertToEurAsync(amount!.Value, currency!, ct)
+            : null;
+
+        var booking = Booking.Create(
+            room, currentUser.UserId, title, start, end, now + options.Value.PaymentWindow, offeredAmount);
 
         await bookings.AddAsync(booking, ct);
         await bookings.SaveChangesAsync(ct);

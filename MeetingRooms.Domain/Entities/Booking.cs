@@ -1,3 +1,4 @@
+using MeetingRooms.Domain.Currencies;
 using MeetingRooms.Domain.Enums;
 using MeetingRooms.Domain.Exceptions;
 
@@ -14,6 +15,12 @@ public sealed class Booking
     public BookingStatus Status { get; private set; }
     public decimal? PriceEur { get; private set; }
     public DateTimeOffset? PaymentExpiresAt { get; private set; }
+    public decimal? OriginalAmount { get; private set; }
+    public string? OriginalCurrency { get; private set; }
+    public decimal? AmountEur { get; private set; }
+    public decimal? ExchangeRate { get; private set; }
+    public DateOnly? ExchangeRateDate { get; private set; }
+    public string? ExchangeRateSource { get; private set; }
     public DateTimeOffset? CancelledAt { get; private set; }
 
     private Booking() { }
@@ -32,9 +39,11 @@ public sealed class Booking
         PaymentExpiresAt = paymentExpiresAt;
     }
 
-    // A free room is confirmed at once; a paid room waits for payment until paymentExpiresAt.
+    // A free room is confirmed at once and ignores the offered amount.
+    // A paid room needs an offered amount that covers the price and then waits for payment until paymentExpiresAt.
     public static Booking Create(
-        Room room, int userId, string title, DateTimeOffset start, DateTimeOffset end, DateTimeOffset paymentExpiresAt)
+        Room room, int userId, string title, DateTimeOffset start, DateTimeOffset end,
+        DateTimeOffset paymentExpiresAt, CurrencyConversion? offeredAmount = null)
     {
         if (userId <= 0)
             throw new DomainValidationException("User id must be a positive number.");
@@ -42,8 +51,7 @@ public sealed class Booking
         if (string.IsNullOrWhiteSpace(title))
             throw new DomainValidationException("Booking title is required.");
 
-        if (end <= start)
-            throw new DomainValidationException("Booking end must be strictly after its start.");
+        EnsureValidPeriod(start, end);
 
         title = title.Trim();
         start = start.ToUniversalTime();
@@ -52,14 +60,36 @@ public sealed class Booking
         if (room.PricePerHourEur is not { } pricePerHour)
             return new Booking(room.Id, userId, title, start, end, BookingStatus.Confirmed, null, null);
 
+        if (offeredAmount is null)
+            throw new DomainValidationException("Amount and currency are required to book a paid room.");
+
+        var price = CalculatePrice(pricePerHour, end - start);
+        if (offeredAmount.AmountEur < price)
+            throw new DomainValidationException(
+                $"The amount {offeredAmount.OriginalAmount} {offeredAmount.OriginalCurrency} " +
+                $"({offeredAmount.AmountEur} EUR) does not cover the price of {price} EUR.");
+
         return new Booking(
             room.Id, userId, title, start, end,
             BookingStatus.PendingPayment,
-            CalculatePrice(pricePerHour, end - start),
-            paymentExpiresAt.ToUniversalTime());
+            price,
+            paymentExpiresAt.ToUniversalTime())
+        {
+            OriginalAmount = offeredAmount.OriginalAmount,
+            OriginalCurrency = offeredAmount.OriginalCurrency,
+            AmountEur = offeredAmount.AmountEur,
+            ExchangeRate = offeredAmount.Rate,
+            ExchangeRateDate = offeredAmount.RateDate,
+            ExchangeRateSource = offeredAmount.RateSource
+        };
     }
 
-    // A late payment must not confirm the booking: its slot may already be taken by someone else.
+    public static void EnsureValidPeriod(DateTimeOffset start, DateTimeOffset end)
+    {
+        if (end <= start)
+            throw new DomainValidationException("Booking end must be strictly after its start.");
+    }
+
     public void ConfirmPayment(DateTimeOffset nowUtc)
     {
         if (Status == BookingStatus.PendingPayment && nowUtc >= PaymentExpiresAt)
