@@ -31,12 +31,13 @@ public sealed class BookingsController(
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<BookingResponse>> Create(CreateBookingRequest request, CancellationToken ct)
     {
         await createValidator.ValidateAndThrowAsync(request, ct);
 
         var booking = await bookingService.CreateAsync(
-            request.RoomId, request.Title, request.Start, request.End, ct);
+            request.RoomId, request.Title, request.Start, request.End, request.Amount, request.Currency, ct);
 
         return CreatedAtAction(nameof(GetById), new { id = booking.Id }, BookingResponse.FromEntity(booking));
     }

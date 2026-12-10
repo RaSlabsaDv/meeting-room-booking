@@ -1,5 +1,7 @@
 using System.Reflection;
 using MeetingRooms.Domain.Abstractions;
+using MeetingRooms.Integrations.ExchangeRates;
+using MeetingRooms.Integrations.ExchangeRates.Frankfurter;
 using MeetingRooms.Integrations.Payments;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,7 +25,43 @@ public static class DependencyInjection
         services.AddOptions<PaymentOptions>().BindConfiguration(PaymentOptions.SectionName);
         services.AddScoped<IPaymentProviderResolver, PaymentProviderResolver>();
 
+        AddExchangeRateProvider(services, configuration);
+
         return services;
+    }
+
+    // The booking logic depends only on IExchangeRateProvider; "ExchangeRates:Provider" picks the implementation.
+    private static void AddExchangeRateProvider(IServiceCollection services, IConfiguration configuration)
+    {
+        var provider = configuration[$"{ExchangeRateOptions.SectionName}:Provider"];
+
+        switch (provider)
+        {
+            case FrankfurterExchangeRateProvider.ProviderName:
+                AddFrankfurter(services, configuration);
+                break;
+            default:
+                throw new InvalidOperationException(
+                    $"'{ExchangeRateOptions.SectionName}:Provider' must be '{FrankfurterExchangeRateProvider.ProviderName}', got '{provider}'.");
+        }
+    }
+
+    private static void AddFrankfurter(IServiceCollection services, IConfiguration configuration)
+    {
+        var options = configuration.GetSection(FrankfurterOptions.SectionName).Get<FrankfurterOptions>();
+
+        if (!Uri.TryCreate(options?.BaseUrl, UriKind.Absolute, out var baseUrl))
+            throw new InvalidOperationException($"'{FrankfurterOptions.SectionName}:BaseUrl' must be an absolute URL.");
+
+        if (options.Timeout <= TimeSpan.Zero)
+            throw new InvalidOperationException($"'{FrankfurterOptions.SectionName}:Timeout' must be positive.");
+
+        services.AddHttpClient<IExchangeRateProvider, FrankfurterExchangeRateProvider>(client =>
+        {
+            // A trailing slash keeps the version segment when relative paths are resolved.
+            client.BaseAddress = new Uri(baseUrl.AbsoluteUri.TrimEnd('/') + "/");
+            client.Timeout = options.Timeout;
+        });
     }
 
     // Registers every [PaymentProvider] class in this assembly as a keyed IPaymentProvider,

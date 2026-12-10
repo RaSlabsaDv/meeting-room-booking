@@ -12,7 +12,13 @@ public sealed record BookingResponse(
     string Status,
     decimal? PriceEur,
     DateTimeOffset? PaymentExpiresAt,
-    DateTimeOffset? CancelledAt)
+    DateTimeOffset? CancelledAt,
+    decimal? OriginalAmount,
+    string? OriginalCurrency,
+    decimal? AmountEur,
+    decimal? ExchangeRate,
+    DateOnly? ExchangeRateDate,
+    string? ExchangeRateSource)
 {
     public static BookingResponse FromEntity(Booking booking) => new(
         booking.Id,
@@ -24,5 +30,11 @@ public sealed record BookingResponse(
         booking.Status.ToString(),
         booking.PriceEur,
         booking.PaymentExpiresAt,
-        booking.CancelledAt);
+        booking.CancelledAt,
+        booking.OriginalAmount,
+        booking.OriginalCurrency,
+        booking.AmountEur,
+        booking.ExchangeRate,
+        booking.ExchangeRateDate,
+        booking.ExchangeRateSource);
 }

@@ -16,6 +16,7 @@ public sealed class DomainExceptionHandler(
             FluentValidation.ValidationException ex => CreateValidationProblem(ex),
             DomainValidationException => Problem(StatusCodes.Status400BadRequest, "Validation failed", exception.Message),
             InvalidPaymentSignatureException => Problem(StatusCodes.Status400BadRequest, "Invalid payment signature", exception.Message),
+            UnsupportedCurrencyException => Problem(StatusCodes.Status400BadRequest, "Unsupported currency", exception.Message),
             ForbiddenException => Problem(StatusCodes.Status403Forbidden, "Forbidden", exception.Message),
             NotFoundException => Problem(StatusCodes.Status404NotFound, "Resource not found", exception.Message),
             BookingConflictException => Problem(StatusCodes.Status409Conflict, "Booking conflict", exception.Message),
@@ -23,6 +24,7 @@ public sealed class DomainExceptionHandler(
             InvalidPaymentStateException => Problem(StatusCodes.Status409Conflict, "Invalid payment state", exception.Message),
             InvalidBookingStateException => Problem(StatusCodes.Status409Conflict, "Invalid booking state", exception.Message),
             RoomUnavailableException => Problem(StatusCodes.Status409Conflict, "Room unavailable", exception.Message),
+            ExchangeRateUnavailableException => Problem(StatusCodes.Status503ServiceUnavailable, "Exchange rate unavailable", exception.Message),
             _ => null
         };
 
