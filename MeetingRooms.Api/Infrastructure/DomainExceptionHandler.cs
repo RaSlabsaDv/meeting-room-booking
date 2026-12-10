@@ -15,6 +15,7 @@ public sealed class DomainExceptionHandler(
         {
             FluentValidation.ValidationException ex => CreateValidationProblem(ex),
             DomainValidationException => Problem(StatusCodes.Status400BadRequest, "Validation failed", exception.Message),
+            InvalidPaymentSignatureException => Problem(StatusCodes.Status400BadRequest, "Invalid payment signature", exception.Message),
             ForbiddenException => Problem(StatusCodes.Status403Forbidden, "Forbidden", exception.Message),
             NotFoundException => Problem(StatusCodes.Status404NotFound, "Resource not found", exception.Message),
             BookingConflictException => Problem(StatusCodes.Status409Conflict, "Booking conflict", exception.Message),

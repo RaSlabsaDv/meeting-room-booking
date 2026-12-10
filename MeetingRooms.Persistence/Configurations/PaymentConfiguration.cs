@@ -22,6 +22,10 @@ public sealed class PaymentConfiguration : IEntityTypeConfiguration<Payment>
             .IsRequired()
             .HasMaxLength(200);
 
+        builder.Property(p => p.CheckoutUrl)
+            .IsRequired()
+            .HasMaxLength(2048);
+
         builder.Property(p => p.AmountEur)
             .IsRequired()
             .HasPrecision(10, 2);

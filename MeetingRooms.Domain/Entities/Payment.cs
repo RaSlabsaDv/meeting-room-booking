@@ -9,6 +9,7 @@ public sealed class Payment
     public int BookingId { get; private set; }
     public string Provider { get; private set; } = null!;
     public string ProviderPaymentId { get; private set; } = null!;
+    public string CheckoutUrl { get; private set; } = null!;
     public decimal AmountEur { get; private set; }
     public PaymentStatus Status { get; private set; }
     public string? ProviderTransactionId { get; private set; }
@@ -17,18 +18,20 @@ public sealed class Payment
 
     private Payment() { }
 
-    private Payment(int bookingId, string provider, string providerPaymentId, decimal amountEur, DateTimeOffset createdAt)
+    private Payment(
+        int bookingId, string provider, string providerPaymentId, string checkoutUrl, decimal amountEur, DateTimeOffset createdAt)
     {
         BookingId = bookingId;
         Provider = provider;
         ProviderPaymentId = providerPaymentId;
+        CheckoutUrl = checkoutUrl;
         AmountEur = amountEur;
         Status = PaymentStatus.Pending;
         CreatedAt = createdAt;
     }
 
     public static Payment Create(
-        int bookingId, string provider, string providerPaymentId, decimal amountEur, DateTimeOffset nowUtc)
+        int bookingId, string provider, string providerPaymentId, string checkoutUrl, decimal amountEur, DateTimeOffset nowUtc)
     {
         if (bookingId <= 0)
             throw new DomainValidationException("Booking id must be a positive number.");
@@ -39,10 +42,14 @@ public sealed class Payment
         if (string.IsNullOrWhiteSpace(providerPaymentId))
             throw new DomainValidationException("Provider payment id is required.");
 
+        if (string.IsNullOrWhiteSpace(checkoutUrl))
+            throw new DomainValidationException("Checkout URL is required.");
+
         if (amountEur <= 0)
             throw new DomainValidationException("Payment amount must be greater than zero.");
 
-        return new Payment(bookingId, provider.Trim(), providerPaymentId.Trim(), amountEur, nowUtc.ToUniversalTime());
+        return new Payment(
+            bookingId, provider.Trim(), providerPaymentId.Trim(), checkoutUrl.Trim(), amountEur, nowUtc.ToUniversalTime());
     }
 
     public void Succeed(string? providerTransactionId, DateTimeOffset nowUtc) =>
