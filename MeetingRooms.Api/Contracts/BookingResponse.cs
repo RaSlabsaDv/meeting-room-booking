@@ -5,6 +5,7 @@ namespace MeetingRooms.Api.Contracts;
 public sealed record BookingResponse(
     int Id,
     int RoomId,
+    int UserId,
     string Title,
     DateTimeOffset Start,
     DateTimeOffset End,
@@ -14,6 +15,7 @@ public sealed record BookingResponse(
     public static BookingResponse FromEntity(Booking booking) => new(
         booking.Id,
         booking.RoomId,
+        booking.UserId,
         booking.Title,
         booking.Start,
         booking.End,

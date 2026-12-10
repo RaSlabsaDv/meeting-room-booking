@@ -1,11 +1,13 @@
 using FluentValidation;
 using MeetingRooms.Api.Contracts;
 using MeetingRooms.Domain.Abstractions;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace MeetingRooms.Api.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/bookings")]
 [Produces("application/json")]
 public sealed class BookingsController(
@@ -14,6 +16,7 @@ public sealed class BookingsController(
 {
     [HttpGet("{id:int}")]
     [ProducesResponseType<BookingResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<BookingResponse>> GetById(int id, CancellationToken ct)
     {
@@ -24,6 +27,7 @@ public sealed class BookingsController(
     [HttpPost]
     [ProducesResponseType<BookingResponse>(StatusCodes.Status201Created)]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<BookingResponse>> Create(CreateBookingRequest request, CancellationToken ct)
@@ -38,6 +42,8 @@ public sealed class BookingsController(
 
     [HttpPost("{id:int}/cancel")]
     [ProducesResponseType<BookingResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<BookingResponse>> Cancel(int id, CancellationToken ct)

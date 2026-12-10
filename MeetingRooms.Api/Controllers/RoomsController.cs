@@ -12,6 +12,7 @@ public sealed class RoomsController(IRoomService roomService, IBookingService bo
 {
     [HttpGet]
     [ProducesResponseType<IReadOnlyList<RoomResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<IReadOnlyList<RoomResponse>>> GetAll(CancellationToken ct)
     {
         var result = await roomService.GetAllAsync(ct);
@@ -21,6 +22,7 @@ public sealed class RoomsController(IRoomService roomService, IBookingService bo
     [HttpGet("{roomId:int}/bookings")]
     [ProducesResponseType<IReadOnlyList<BookingResponse>>(StatusCodes.Status200OK)]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<IReadOnlyList<BookingResponse>>> GetSchedule(
         int roomId, [FromQuery, BindRequired] DateOnly date, CancellationToken ct)
