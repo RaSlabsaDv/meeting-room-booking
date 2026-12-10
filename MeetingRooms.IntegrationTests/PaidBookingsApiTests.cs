@@ -2,8 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using FluentAssertions;
 using MeetingRooms.Api.Contracts;
-using Microsoft.AspNetCore.TestHost;
-using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 
 namespace MeetingRooms.IntegrationTests;
 
@@ -99,16 +98,14 @@ public sealed class PaidBookingsApiTests(MeetingRoomsApiFactory factory) : IClas
     [Fact]
     public async Task CreateBooking_OverlappingExpiredPendingPayment_Returns201()
     {
-        var clock = new MutableTimeProvider();
-        var app = factory.WithWebHostBuilder(b =>
-            b.ConfigureTestServices(s => s.AddSingleton<TimeProvider>(clock)));
-        // Log in before moving the clock: JwtBearer validates tokens against the real clock.
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var app = factory.WithFakeTime(clock);
         var client = await app.CreateAuthenticatedClientAsync(TestUsers.User1);
         var otherUser = await app.CreateAuthenticatedClientAsync(TestUsers.User2);
         var date = new DateOnly(2030, 4, 7);
         await CreateBookingAsync(client, PaidRoomId, date, from: 9, to: 10);
 
-        clock.UtcNow = clock.UtcNow.AddMinutes(16);
+        clock.Advance(TimeSpan.FromMinutes(16));
         var response = await otherUser.PostAsJsonAsync("/api/bookings", Request(PaidRoomId, date, from: 9, to: 10));
 
         response.StatusCode.Should().Be(HttpStatusCode.Created);
