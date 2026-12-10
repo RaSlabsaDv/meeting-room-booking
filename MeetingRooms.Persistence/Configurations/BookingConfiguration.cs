@@ -32,6 +32,11 @@ public sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
             .HasForeignKey(b => b.RoomId)
             .OnDelete(DeleteBehavior.Restrict);
 
+        builder.HasOne<User>()
+            .WithMany()
+            .HasForeignKey(b => b.UserId)
+            .OnDelete(DeleteBehavior.Restrict);
+
         // Covers overlap checks and the daily schedule: WHERE RoomId = @id AND Status = 'Active' AND Start < @to AND End > @from
         builder.HasIndex(b => new { b.RoomId, b.Status, b.Start, b.End });
     }
