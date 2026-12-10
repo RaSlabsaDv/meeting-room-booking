@@ -1,6 +1,8 @@
 using MeetingRooms.Domain.Abstractions;
 using MeetingRooms.Domain.Entities;
 using MeetingRooms.Domain.Exceptions;
+using MeetingRooms.Domain.Options;
+using Microsoft.Extensions.Options;
 
 namespace MeetingRooms.Domain.Services;
 
@@ -8,7 +10,8 @@ public sealed class BookingService(
     IBookingRepository bookings,
     IRoomRepository rooms,
     ICurrentUser currentUser,
-    TimeProvider timeProvider) : IBookingService
+    TimeProvider timeProvider,
+    IOptions<BookingOptions> options) : IBookingService
 {
     public async Task<Booking> GetByIdAsync(int bookingId, CancellationToken ct = default) =>
         await bookings.GetByIdAsync(bookingId, ct)
@@ -17,14 +20,15 @@ public sealed class BookingService(
     public async Task<Booking> CreateAsync(
         int roomId, string title, DateTimeOffset start, DateTimeOffset end, CancellationToken ct = default)
     {
-        var booking = Booking.Create(roomId, currentUser.UserId, title, start, end);
-
         var room = await rooms.GetByIdAsync(roomId, ct)
             ?? throw new NotFoundException(nameof(Room), roomId);
 
         room.EnsureAvailableForBooking();
 
-        if (await bookings.HasActiveOverlapAsync(roomId, booking.Start, booking.End, ct))
+        var now = timeProvider.GetUtcNow();
+        var booking = Booking.Create(room, currentUser.UserId, title, start, end, now + options.Value.PaymentWindow);
+
+        if (await bookings.HasActiveOverlapAsync(roomId, booking.Start, booking.End, now, ct))
             throw new BookingConflictException(roomId, booking.Start, booking.End);
 
         await bookings.AddAsync(booking, ct);
@@ -55,7 +59,7 @@ public sealed class BookingService(
         var dayStart = new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
         var dayEnd = dayStart.AddDays(1);
 
-        var dayBookings = await bookings.GetActiveForRoomInRangeAsync(roomId, dayStart, dayEnd, ct);
+        var dayBookings = await bookings.GetConfirmedForRoomInRangeAsync(roomId, dayStart, dayEnd, ct);
 
         return dayBookings.OrderBy(b => b.Start).ToList();
     }

@@ -3,6 +3,7 @@ using MeetingRooms.Api.Auth;
 using MeetingRooms.Api.Infrastructure;
 using MeetingRooms.Domain;
 using MeetingRooms.Domain.Abstractions;
+using MeetingRooms.Domain.Options;
 using MeetingRooms.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -18,6 +19,11 @@ builder.Services.AddExceptionHandler<DomainExceptionHandler>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentUser, HttpCurrentUser>();
 builder.Services.AddJwtAuthentication(builder.Configuration);
+
+builder.Services.AddOptions<BookingOptions>()
+    .BindConfiguration(BookingOptions.SectionName)
+    .Validate(o => o.PaymentWindow > TimeSpan.Zero, $"'{BookingOptions.SectionName}:PaymentWindow' must be positive.")
+    .ValidateOnStart();
 
 builder.Services
     .AddDomain()

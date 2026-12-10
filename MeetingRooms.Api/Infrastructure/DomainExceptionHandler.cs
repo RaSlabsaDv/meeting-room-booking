@@ -16,9 +16,10 @@ public sealed class DomainExceptionHandler(
             FluentValidation.ValidationException ex => CreateValidationProblem(ex),
             DomainValidationException => Problem(StatusCodes.Status400BadRequest, "Validation failed", exception.Message),
             ForbiddenException => Problem(StatusCodes.Status403Forbidden, "Forbidden", exception.Message),
-            NotFoundException =>Problem(StatusCodes.Status404NotFound, "Resource not found", exception.Message),
+            NotFoundException => Problem(StatusCodes.Status404NotFound, "Resource not found", exception.Message),
             BookingConflictException => Problem(StatusCodes.Status409Conflict, "Booking conflict", exception.Message),
-            BookingAlreadyCancelledException => Problem(StatusCodes.Status409Conflict, "Booking already cancelled", exception.Message),
+            PaymentWindowExpiredException => Problem(StatusCodes.Status409Conflict, "Payment window expired", exception.Message),
+            InvalidBookingStateException => Problem(StatusCodes.Status409Conflict, "Invalid booking state", exception.Message),
             RoomUnavailableException => Problem(StatusCodes.Status409Conflict, "Room unavailable", exception.Message),
             _ => null
         };

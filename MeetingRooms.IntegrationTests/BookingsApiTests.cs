@@ -40,7 +40,7 @@ public sealed class BookingsApiTests(MeetingRoomsApiFactory factory) : IClassFix
         created.Title.Should().Be(request.Title);
         created.Start.Should().Be(request.Start);
         created.End.Should().Be(request.End);
-        created.Status.Should().Be("Active");
+        created.Status.Should().Be("Confirmed");
         response.Headers.Location.Should().NotBeNull();
 
         var schedule = await GetScheduleAsync(date);
@@ -121,7 +121,7 @@ public sealed class BookingsApiTests(MeetingRoomsApiFactory factory) : IClassFix
     }
 
     [Fact]
-    public async Task CancelBooking_ByAnotherUser_Returns403_AndBookingStaysActive()
+    public async Task CancelBooking_ByAnotherUser_Returns403_AndBookingStaysConfirmed()
     {
         var date = new DateOnly(2030, 1, 16);
         var booking = await CreateBookingAsync(_client, date, from: 9, to: 10);
@@ -130,7 +130,7 @@ public sealed class BookingsApiTests(MeetingRoomsApiFactory factory) : IClassFix
 
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         var current = await _client.GetFromJsonAsync<BookingResponse>($"/api/bookings/{booking.Id}");
-        current!.Status.Should().Be("Active");
+        current!.Status.Should().Be("Confirmed");
         current.CancelledAt.Should().BeNull();
         (await GetScheduleAsync(date)).Should().ContainSingle(b => b.Id == booking.Id);
     }

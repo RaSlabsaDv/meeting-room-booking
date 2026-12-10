@@ -9,18 +9,22 @@ public sealed class Room
     public int Capacity { get; private set; }
     public string? Location { get; private set; }
     public bool IsActive { get; private set; }
+    public decimal? PricePerHourEur { get; private set; }
+
+    public bool IsPaid => PricePerHourEur is not null;
 
     private Room() { }
 
-    private Room(string name, int capacity, string? location)
+    private Room(string name, int capacity, string? location, decimal? pricePerHourEur)
     {
         Name = name;
         Capacity = capacity;
         Location = location;
+        PricePerHourEur = pricePerHourEur;
         IsActive = true;
     }
 
-    public static Room Create(string name, int capacity, string? location = null)
+    public static Room Create(string name, int capacity, string? location = null, decimal? pricePerHourEur = null)
     {
         if (string.IsNullOrWhiteSpace(name))
             throw new DomainValidationException("Room name is required.");
@@ -31,7 +35,10 @@ public sealed class Room
 
         location = string.IsNullOrWhiteSpace(location) ? null : location.Trim();
 
-        return new Room(name, capacity, location);
+        if (pricePerHourEur <= 0)
+            throw new DomainValidationException("Room price per hour must be greater than zero, or null for a free room.");
+
+        return new Room(name, capacity, location, pricePerHourEur);
     }
 
     public void EnsureAvailableForBooking()

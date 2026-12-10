@@ -36,6 +36,13 @@ namespace MeetingRooms.Persistence.Migrations
                     b.Property<DateTimeOffset>("End")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("PaymentExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal?>("PriceEur")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)");
+
                     b.Property<int>("RoomId")
                         .HasColumnType("integer");
 
@@ -91,6 +98,10 @@ namespace MeetingRooms.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<decimal?>("PricePerHourEur")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Name")
@@ -99,6 +110,8 @@ namespace MeetingRooms.Persistence.Migrations
                     b.ToTable("rooms", null, t =>
                         {
                             t.HasCheckConstraint("ck_rooms_capacity_positive", "\"Capacity\" > 0");
+
+                            t.HasCheckConstraint("ck_rooms_price_positive", "\"PricePerHourEur\" IS NULL OR \"PricePerHourEur\" > 0");
                         });
 
                     b.HasData(
@@ -116,7 +129,8 @@ namespace MeetingRooms.Persistence.Migrations
                             Capacity = 15,
                             IsActive = true,
                             Location = "Floor 1",
-                            Name = "Room2"
+                            Name = "Room2",
+                            PricePerHourEur = 20.00m
                         },
                         new
                         {
@@ -124,7 +138,8 @@ namespace MeetingRooms.Persistence.Migrations
                             Capacity = 30,
                             IsActive = true,
                             Location = "Floor 2",
-                            Name = "Room3"
+                            Name = "Room3",
+                            PricePerHourEur = 35.50m
                         },
                         new
                         {

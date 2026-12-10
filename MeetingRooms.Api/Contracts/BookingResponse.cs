@@ -10,6 +10,8 @@ public sealed record BookingResponse(
     DateTimeOffset Start,
     DateTimeOffset End,
     string Status,
+    decimal? PriceEur,
+    DateTimeOffset? PaymentExpiresAt,
     DateTimeOffset? CancelledAt)
 {
     public static BookingResponse FromEntity(Booking booking) => new(
@@ -20,5 +22,7 @@ public sealed record BookingResponse(
         booking.Start,
         booking.End,
         booking.Status.ToString(),
+        booking.PriceEur,
+        booking.PaymentExpiresAt,
         booking.CancelledAt);
 }

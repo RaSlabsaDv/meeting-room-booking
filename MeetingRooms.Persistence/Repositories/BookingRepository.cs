@@ -11,21 +11,22 @@ public sealed class BookingRepository(AppDbContext db) : IBookingRepository
         db.Bookings.FirstOrDefaultAsync(b => b.Id == id, ct);
 
     public Task<bool> HasActiveOverlapAsync(
-        int roomId, DateTimeOffset start, DateTimeOffset end, CancellationToken ct = default) =>
+        int roomId, DateTimeOffset start, DateTimeOffset end, DateTimeOffset nowUtc, CancellationToken ct = default) =>
         db.Bookings.AnyAsync(b =>
             b.RoomId == roomId &&
-            b.Status == BookingStatus.Active &&
+            (b.Status == BookingStatus.Confirmed ||
+             (b.Status == BookingStatus.PendingPayment && b.PaymentExpiresAt > nowUtc)) &&
             b.Start < end &&
             start < b.End,
             ct);
 
-    public async Task<IReadOnlyList<Booking>> GetActiveForRoomInRangeAsync(
+    public async Task<IReadOnlyList<Booking>> GetConfirmedForRoomInRangeAsync(
         int roomId, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default) =>
         await db.Bookings
             .AsNoTracking()
             .Where(b =>
                 b.RoomId == roomId &&
-                b.Status == BookingStatus.Active &&
+                b.Status == BookingStatus.Confirmed &&
                 b.Start < to &&
                 b.End > from)
             .OrderBy(b => b.Start)
