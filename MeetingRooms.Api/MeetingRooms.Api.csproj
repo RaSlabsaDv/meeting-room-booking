@@ -19,6 +19,7 @@
   <ItemGroup>
     <ProjectReference Include="..\MeetingRooms.Domain\MeetingRooms.Domain.csproj" />
     <ProjectReference Include="..\MeetingRooms.Persistence\MeetingRooms.Persistence.csproj" />
+    <ProjectReference Include="..\MeetingRooms.Integrations\MeetingRooms.Integrations.csproj" />
   </ItemGroup>
 
 </Project>
