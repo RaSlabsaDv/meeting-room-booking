@@ -6,11 +6,23 @@ using MeetingRooms.Api.Contracts;
 namespace MeetingRooms.IntegrationTests;
 
 // Each test uses room 1 and its own future UTC date, so tests sharing one database don't affect each other.
-public sealed class BookingsApiTests(MeetingRoomsApiFactory factory) : IClassFixture<MeetingRoomsApiFactory>
+// _client is logged in as User1; _otherUser and _admin are used for ownership checks.
+public sealed class BookingsApiTests(MeetingRoomsApiFactory factory) : IClassFixture<MeetingRoomsApiFactory>, IAsyncLifetime
 {
     private const int RoomId = 1;
 
-    private readonly HttpClient _client = factory.CreateClient();
+    private HttpClient _client = null!;
+    private HttpClient _otherUser = null!;
+    private HttpClient _admin = null!;
+
+    public async Task InitializeAsync()
+    {
+        _client = await factory.CreateAuthenticatedClientAsync(TestUsers.User1);
+        _otherUser = await factory.CreateAuthenticatedClientAsync(TestUsers.User2);
+        _admin = await factory.CreateAuthenticatedClientAsync(TestUsers.Admin);
+    }
+
+    public Task DisposeAsync() => Task.CompletedTask;
 
     [Fact]
     public async Task CreateBooking_WithValidRequest_Returns201AndAppearsInSchedule()
@@ -84,6 +96,65 @@ public sealed class BookingsApiTests(MeetingRoomsApiFactory factory) : IClassFix
         var rebooked = (await rebookResponse.Content.ReadFromJsonAsync<BookingResponse>())!;
         var schedule = await GetScheduleAsync(date);
         schedule.Should().ContainSingle().Which.Id.Should().Be(rebooked.Id);
+    }
+
+    [Fact]
+    public async Task CreateBooking_SetsCurrentUserAsOwner()
+    {
+        var date = new DateOnly(2030, 1, 14);
+
+        var booking = await CreateBookingAsync(_client, date, from: 9, to: 10);
+
+        booking.UserId.Should().Be(TestUsers.User1.Id);
+    }
+
+    [Fact]
+    public async Task CreateBooking_WithoutToken_Returns401()
+    {
+        var date = new DateOnly(2030, 1, 15);
+        var anonymous = factory.CreateClient();
+
+        var response = await anonymous.PostAsJsonAsync("/api/bookings", Request(date, from: 9, to: 10));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        (await GetScheduleAsync(date)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task CancelBooking_ByAnotherUser_Returns403_AndBookingStaysActive()
+    {
+        var date = new DateOnly(2030, 1, 16);
+        var booking = await CreateBookingAsync(_client, date, from: 9, to: 10);
+
+        var response = await _otherUser.PostAsync($"/api/bookings/{booking.Id}/cancel", content: null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        var current = await _client.GetFromJsonAsync<BookingResponse>($"/api/bookings/{booking.Id}");
+        current!.Status.Should().Be("Active");
+        current.CancelledAt.Should().BeNull();
+        (await GetScheduleAsync(date)).Should().ContainSingle(b => b.Id == booking.Id);
+    }
+
+    [Fact]
+    public async Task CancelBooking_ByAdmin_OfAnotherUsersBooking_Returns200()
+    {
+        var date = new DateOnly(2030, 1, 17);
+        var booking = await CreateBookingAsync(_client, date, from: 9, to: 10);
+
+        var response = await _admin.PostAsync($"/api/bookings/{booking.Id}/cancel", content: null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var cancelled = (await response.Content.ReadFromJsonAsync<BookingResponse>())!;
+        cancelled.Status.Should().Be("Cancelled");
+        cancelled.UserId.Should().Be(TestUsers.User1.Id);
+        (await GetScheduleAsync(date)).Should().BeEmpty();
+    }
+
+    private static async Task<BookingResponse> CreateBookingAsync(HttpClient client, DateOnly date, int from, int to)
+    {
+        var response = await client.PostAsJsonAsync("/api/bookings", Request(date, from, to));
+        response.StatusCode.Should().Be(HttpStatusCode.Created);
+        return (await response.Content.ReadFromJsonAsync<BookingResponse>())!;
     }
 
     private static CreateBookingRequest Request(DateOnly date, int from, int to) => new(
