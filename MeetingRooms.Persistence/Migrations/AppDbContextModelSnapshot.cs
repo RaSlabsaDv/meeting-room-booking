@@ -52,7 +52,12 @@ namespace MeetingRooms.Persistence.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("UserId");
 
                     b.HasIndex("RoomId", "Status", "Start", "End");
 
@@ -131,11 +136,86 @@ namespace MeetingRooms.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("MeetingRooms.Domain.Entities.User", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+                    NpgsqlPropertyBuilderExtensions.HasIdentityOptions(b.Property<int>("Id"), 6L, null, null, null, null, null);
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("PasswordHash")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Email")
+                        .IsUnique();
+
+                    b.ToTable("users", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            Email = "admin@test.com",
+                            PasswordHash = "AQAAAAIAAYagAAAAECEuFqOOiDKU9JMJkRNettxeXTrOqwht8uuOoRlEWsnelcb07FOXB2sODskud2KcTA==",
+                            Role = "Admin"
+                        },
+                        new
+                        {
+                            Id = 2,
+                            Email = "user1@test.com",
+                            PasswordHash = "AQAAAAIAAYagAAAAELg7MRG0eMk1Hzclk36glGDnRJQvIjpDNfT3gf+3sEESwNTFPLDQVWrKlYOwWEjpcQ==",
+                            Role = "User"
+                        },
+                        new
+                        {
+                            Id = 3,
+                            Email = "user2@test.com",
+                            PasswordHash = "AQAAAAIAAYagAAAAEKBGPOA4siEUlOvgdhZ7TxOVVhnsqqZDmNfvv7gXN5GjZJ1ynapv7Fp3EcsZkiJLOw==",
+                            Role = "User"
+                        },
+                        new
+                        {
+                            Id = 4,
+                            Email = "user3@test.com",
+                            PasswordHash = "AQAAAAIAAYagAAAAEHWgB7o7/H0bedaaAOoOyU0s6GdP0hyWxlwZWevwjC/kSB/9OP2ikkBDeiV9m1qPEw==",
+                            Role = "User"
+                        },
+                        new
+                        {
+                            Id = 5,
+                            Email = "user4@test.com",
+                            PasswordHash = "AQAAAAIAAYagAAAAEDQ2edsVQcSFTKTCqq9Ig65io7IWG52A0vwRRJcBqtTMVoNi5LeL/U3TvHxcimxtaQ==",
+                            Role = "User"
+                        });
+                });
+
             modelBuilder.Entity("MeetingRooms.Domain.Entities.Booking", b =>
                 {
                     b.HasOne("MeetingRooms.Domain.Entities.Room", null)
                         .WithMany()
                         .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("MeetingRooms.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

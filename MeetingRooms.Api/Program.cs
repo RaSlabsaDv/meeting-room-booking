@@ -1,6 +1,7 @@
 using FluentValidation;
 using MeetingRooms.Api.Infrastructure;
 using MeetingRooms.Domain;
+using MeetingRooms.Domain.Abstractions;
 using MeetingRooms.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -12,6 +13,9 @@ builder.Services.AddOpenApi();
 
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<DomainExceptionHandler>();
+
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<ICurrentUser, HttpCurrentUser>();
 
 builder.Services
     .AddDomain()
