@@ -1,29 +1,21 @@
 using MeetingRooms.Domain.Abstractions;
 using MeetingRooms.Domain.Exceptions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 namespace MeetingRooms.Integrations.Payments;
 
-public sealed class PaymentProviderResolver(IEnumerable<IPaymentProvider> providers, IOptions<PaymentOptions> options)
+public sealed class PaymentProviderResolver(IServiceProvider services, IOptions<PaymentOptions> options)
     : IPaymentProviderResolver
 {
-    private readonly Dictionary<string, IPaymentProvider> _providers =
-        providers.ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+    // The default is validated at startup by AddIntegrations, so it always resolves.
+    public IPaymentProvider GetDefault() =>
+        services.GetRequiredKeyedService<IPaymentProvider>(ToKey(options.Value.DefaultProvider));
 
-    // A missing default is a configuration error, not a client error.
-    public IPaymentProvider GetDefault()
-    {
-        var name = options.Value.DefaultProvider;
-        if (string.IsNullOrWhiteSpace(name) || !_providers.TryGetValue(name, out var provider))
-            throw new InvalidOperationException(
-                $"Default payment provider '{name}' is not registered. Check '{PaymentOptions.SectionName}:DefaultProvider'.");
-
-        return provider;
-    }
-
-    // Used with a name from the request, so an unknown name is a 404.
+    // Used with a name from the request (the webhook route), so an unknown name is a 404.
     public IPaymentProvider Get(string name) =>
-        _providers.TryGetValue(name, out var provider)
-            ? provider
-            : throw new NotFoundException("Payment provider", name);
+        services.GetKeyedService<IPaymentProvider>(ToKey(name))
+            ?? throw new NotFoundException("Payment provider", name);
+
+    internal static string ToKey(string name) => name.Trim().ToLowerInvariant();
 }

@@ -1,6 +1,7 @@
 using FluentValidation;
 using MeetingRooms.Api.Auth;
 using MeetingRooms.Api.Infrastructure;
+using MeetingRooms.Api.Payments;
 using MeetingRooms.Domain;
 using MeetingRooms.Domain.Abstractions;
 using MeetingRooms.Domain.Options;
@@ -29,7 +30,7 @@ builder.Services.AddOptions<BookingOptions>()
 builder.Services
     .AddDomain()
     .AddPersistence(builder.Configuration)
-    .AddIntegrations();
+    .AddIntegrations(builder.Configuration);
 
 var app = builder.Build();
 
@@ -44,6 +45,7 @@ app.UseExceptionHandler();
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi().AllowAnonymous();
+    app.MapMockPaymentEndpoints();
     app.UseSwaggerUI(o => o.SwaggerEndpoint("/openapi/v1.json", "Meeting Rooms API"));
 }
 else

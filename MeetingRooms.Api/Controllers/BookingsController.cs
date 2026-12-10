@@ -12,6 +12,7 @@ namespace MeetingRooms.Api.Controllers;
 [Produces("application/json")]
 public sealed class BookingsController(
     IBookingService bookingService,
+    IPaymentService paymentService,
     IValidator<CreateBookingRequest> createValidator) : ControllerBase
 {
     [HttpGet("{id:int}")]
@@ -50,5 +51,17 @@ public sealed class BookingsController(
     {
         var booking = await bookingService.CancelAsync(id, ct);
         return Ok(BookingResponse.FromEntity(booking));
+    }
+
+    [HttpPost("{id:int}/payments")]
+    [ProducesResponseType<PaymentResponse>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<PaymentResponse>> StartPayment(int id, CancellationToken ct)
+    {
+        var payment = await paymentService.StartPaymentAsync(id, ct);
+        return StatusCode(StatusCodes.Status201Created, PaymentResponse.FromEntity(payment));
     }
 }
