@@ -126,6 +126,10 @@ namespace MeetingRooms.Persistence.Migrations
                     b.HasIndex("Provider", "ProviderPaymentId")
                         .IsUnique();
 
+                    b.HasIndex(new[] { "BookingId" }, "ux_payments_booking_pending")
+                        .IsUnique()
+                        .HasFilter("\"Status\" = 'Pending'");
+
                     b.ToTable("payments", null, t =>
                         {
                             t.HasCheckConstraint("ck_payments_amount_positive", "\"AmountEur\" > 0");

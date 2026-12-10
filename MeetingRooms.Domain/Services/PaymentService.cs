@@ -42,8 +42,10 @@ public sealed class PaymentService(
         var payment = Payment.Create(
             booking.Id, provider.Name, created.ProviderPaymentId, created.CheckoutUrl, amountEur, now);
 
-        await payments.AddAsync(payment, ct);
-        await payments.SaveChangesAsync(ct);
+        // A concurrent call may have saved its Pending payment between our check and this insert.
+        if (!await payments.TryAddPendingAsync(payment, ct))
+            return await payments.GetPendingForBookingAsync(bookingId, ct)
+                ?? throw new InvalidOperationException($"Pending payment for booking {bookingId} was not found after a conflict.");
 
         return payment;
     }

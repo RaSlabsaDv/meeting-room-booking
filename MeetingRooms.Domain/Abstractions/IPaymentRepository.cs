@@ -10,5 +10,7 @@ public interface IPaymentRepository
 
     Task AddAsync(Payment payment, CancellationToken ct = default);
 
+    Task<bool> TryAddPendingAsync(Payment payment, CancellationToken ct = default);
+
     Task SaveChangesAsync(CancellationToken ct = default);
 }
