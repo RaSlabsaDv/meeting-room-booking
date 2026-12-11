@@ -14,6 +14,8 @@ public static class MockPaymentEndpoints
             .WithTags("Payments")
             .Produces(StatusCodes.Status200OK)
             .ProducesValidationProblem()
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status404NotFound);
 
         return app;
@@ -38,6 +40,9 @@ public static class MockPaymentEndpoints
             {
                 [nameof(outcome)] = ["Outcome must be 'succeeded' or 'failed'."]
             });
+
+        // Otherwise any signed-in user could pay or fail someone else's booking.
+        await paymentService.GetByProviderPaymentIdAsync(MockPaymentProvider.ProviderName, providerPaymentId, ct);
 
         var provider = (MockPaymentProvider)providers.Get(MockPaymentProvider.ProviderName);
         var (rawBody, signature) = provider.CreateSignedNotification(providerPaymentId, parsed.Value);

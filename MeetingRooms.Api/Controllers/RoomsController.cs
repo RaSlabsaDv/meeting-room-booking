@@ -20,14 +20,14 @@ public sealed class RoomsController(IRoomService roomService, IBookingService bo
     }
 
     [HttpGet("{roomId:int}/bookings")]
-    [ProducesResponseType<IReadOnlyList<BookingResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<IReadOnlyList<ScheduleEntryResponse>>(StatusCodes.Status200OK)]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
-    public async Task<ActionResult<IReadOnlyList<BookingResponse>>> GetSchedule(
+    public async Task<ActionResult<IReadOnlyList<ScheduleEntryResponse>>> GetSchedule(
         int roomId, [FromQuery, BindRequired] DateOnly date, CancellationToken ct)
     {
         var schedule = await bookingService.GetScheduleAsync(roomId, date, ct);
-        return Ok(schedule.Select(BookingResponse.FromEntity).ToList());
+        return Ok(schedule.Select(ScheduleEntryResponse.FromEntity).ToList());
     }
 }

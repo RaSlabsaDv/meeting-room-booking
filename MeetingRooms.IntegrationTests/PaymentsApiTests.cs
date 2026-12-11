@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using System.Net.Http.Json;
 using FluentAssertions;
 using MeetingRooms.Api.Contracts;
@@ -20,6 +21,7 @@ public sealed class PaymentsApiTests(MeetingRoomsApiFactory factory) : IClassFix
 
     private HttpClient _owner = null!;
     private HttpClient _otherUser = null!;
+    private HttpClient _admin = null!;
     private HttpClient _provider = null!;
     private string _secret = null!;
 
@@ -27,6 +29,7 @@ public sealed class PaymentsApiTests(MeetingRoomsApiFactory factory) : IClassFix
     {
         _owner = await factory.CreateAuthenticatedClientAsync(TestUsers.User1);
         _otherUser = await factory.CreateAuthenticatedClientAsync(TestUsers.User2);
+        _admin = await factory.CreateAuthenticatedClientAsync(TestUsers.Admin);
         _provider = factory.CreateClient();
         _secret = factory.Services.GetRequiredService<IConfiguration>()[MockWebhook.SecretKey]!;
     }
@@ -163,6 +166,64 @@ public sealed class PaymentsApiTests(MeetingRoomsApiFactory factory) : IClassFix
         (await GetPaymentsAsync(booking.Id)).Should().ContainSingle();
     }
 
+    [Fact]
+    public async Task Schedule_SeenByAnotherUser_HasNoOwnerPaymentOrCurrencyData()
+    {
+        var date = new DateOnly(2030, 5, 9);
+        var booking = await CreatePaidBookingAsync(_owner, date);
+        var payment = await StartPaymentAsync(_owner, booking.Id);
+        (await SendWebhookAsync(_provider, payment.ProviderPaymentId, "succeeded")).EnsureSuccessStatusCode();
+
+        var json = await _otherUser.GetStringAsync($"/api/rooms/{PaidRoomId}/bookings?date={date:yyyy-MM-dd}");
+
+        var entry = JsonDocument.Parse(json).RootElement.EnumerateArray().Should().ContainSingle().Subject;
+        entry.EnumerateObject().Select(p => p.Name).Should()
+            .BeEquivalentTo("id", "roomId", "title", "start", "end", "status");
+        entry.GetProperty("id").GetInt32().Should().Be(booking.Id);
+    }
+
+    [Fact]
+    public async Task MockComplete_ByAnotherUser_Returns403_AndNothingChanges()
+    {
+        var booking = await CreatePaidBookingAsync(_owner, new DateOnly(2030, 5, 10));
+        var payment = await StartPaymentAsync(_owner, booking.Id);
+
+        var response = await CompleteMockPaymentAsync(_otherUser, payment.ProviderPaymentId, "succeeded");
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await GetBookingAsync(_owner, booking.Id)).Status.Should().Be("PendingPayment");
+        (await GetPaymentsAsync(booking.Id)).Should().ContainSingle()
+            .Which.Status.Should().Be(PaymentStatus.Pending);
+    }
+
+    [Fact]
+    public async Task MockComplete_ByOwner_Returns200_AndConfirmsBooking()
+    {
+        var booking = await CreatePaidBookingAsync(_owner, new DateOnly(2030, 5, 11));
+        var payment = await StartPaymentAsync(_owner, booking.Id);
+
+        var response = await CompleteMockPaymentAsync(_owner, payment.ProviderPaymentId, "succeeded");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await GetBookingAsync(_owner, booking.Id)).Status.Should().Be("Confirmed");
+    }
+
+    [Fact]
+    public async Task MockComplete_ByAdmin_Returns200()
+    {
+        var booking = await CreatePaidBookingAsync(_owner, new DateOnly(2030, 5, 12));
+        var payment = await StartPaymentAsync(_owner, booking.Id);
+
+        var response = await CompleteMockPaymentAsync(_admin, payment.ProviderPaymentId, "failed");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await GetBookingAsync(_admin, booking.Id)).Status.Should().Be("PaymentFailed");
+    }
+
+    private static Task<HttpResponseMessage> CompleteMockPaymentAsync(
+        HttpClient client, string providerPaymentId, string outcome) =>
+        client.PostAsync($"/api/payments/mock/{providerPaymentId}/complete?outcome={outcome}", content: null);
+
     private static async Task<BookingResponse> CreatePaidBookingAsync(HttpClient client, DateOnly date)
     {
         var request = new CreateBookingRequest(
@@ -195,8 +256,8 @@ public sealed class PaymentsApiTests(MeetingRoomsApiFactory factory) : IClassFix
     private static async Task<BookingResponse> GetBookingAsync(HttpClient client, int bookingId) =>
         (await client.GetFromJsonAsync<BookingResponse>($"/api/bookings/{bookingId}"))!;
 
-    private static async Task<List<BookingResponse>> GetScheduleAsync(HttpClient client, DateOnly date) =>
-        (await client.GetFromJsonAsync<List<BookingResponse>>($"/api/rooms/{PaidRoomId}/bookings?date={date:yyyy-MM-dd}"))!;
+    private static async Task<List<ScheduleEntryResponse>> GetScheduleAsync(HttpClient client, DateOnly date) =>
+        (await client.GetFromJsonAsync<List<ScheduleEntryResponse>>($"/api/rooms/{PaidRoomId}/bookings?date={date:yyyy-MM-dd}"))!;
 
     private async Task<List<Payment>> GetPaymentsAsync(int bookingId)
     {

@@ -150,6 +150,37 @@ public sealed class BookingsApiTests(MeetingRoomsApiFactory factory) : IClassFix
         (await GetScheduleAsync(date)).Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task GetBooking_ByAnotherUser_Returns403()
+    {
+        var booking = await CreateBookingAsync(_client, new DateOnly(2030, 1, 18), from: 9, to: 10);
+
+        var response = await _otherUser.GetAsync($"/api/bookings/{booking.Id}");
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task GetBooking_ByOwnerAndByAdmin_Returns200()
+    {
+        var booking = await CreateBookingAsync(_client, new DateOnly(2030, 1, 19), from: 9, to: 10);
+
+        var byOwner = await _client.GetAsync($"/api/bookings/{booking.Id}");
+        var byAdmin = await _admin.GetAsync($"/api/bookings/{booking.Id}");
+
+        byOwner.StatusCode.Should().Be(HttpStatusCode.OK);
+        byAdmin.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await byAdmin.Content.ReadFromJsonAsync<BookingResponse>())!.UserId.Should().Be(TestUsers.User1.Id);
+    }
+
+    [Fact]
+    public async Task GetBooking_Unknown_Returns404()
+    {
+        var response = await _client.GetAsync("/api/bookings/999999");
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
     private static async Task<BookingResponse> CreateBookingAsync(HttpClient client, DateOnly date, int from, int to)
     {
         var response = await client.PostAsJsonAsync("/api/bookings", Request(date, from, to));
@@ -166,10 +197,10 @@ public sealed class BookingsApiTests(MeetingRoomsApiFactory factory) : IClassFix
     private static DateTimeOffset At(DateOnly date, int hour) =>
         new(date.ToDateTime(new TimeOnly(hour, 0)), TimeSpan.Zero);
 
-    private async Task<List<BookingResponse>> GetScheduleAsync(DateOnly date)
+    private async Task<List<ScheduleEntryResponse>> GetScheduleAsync(DateOnly date)
     {
         var response = await _client.GetAsync($"/api/rooms/{RoomId}/bookings?date={date:yyyy-MM-dd}");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        return (await response.Content.ReadFromJsonAsync<List<BookingResponse>>())!;
+        return (await response.Content.ReadFromJsonAsync<List<ScheduleEntryResponse>>())!;
     }
 }

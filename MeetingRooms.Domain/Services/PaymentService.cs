@@ -1,4 +1,5 @@
 using MeetingRooms.Domain.Abstractions;
+using MeetingRooms.Domain.Authorization;
 using MeetingRooms.Domain.Entities;
 using MeetingRooms.Domain.Enums;
 using MeetingRooms.Domain.Exceptions;
@@ -20,8 +21,8 @@ public sealed class PaymentService(
         var booking = await bookings.GetByIdAsync(bookingId, ct)
             ?? throw new NotFoundException(nameof(Booking), bookingId);
 
-        if (booking.UserId != currentUser.UserId)
-            throw new ForbiddenException($"Only the owner of booking {bookingId} can pay for it.");
+        // Admins may view and cancel any booking, but paying stays with the owner.
+        currentUser.EnsureOwner(booking);
 
         if (booking.Status != BookingStatus.PendingPayment)
             throw new InvalidBookingStateException(bookingId, booking.Status, BookingStatus.Confirmed);
@@ -50,6 +51,23 @@ public sealed class PaymentService(
         return payment;
     }
 
+    public async Task<Payment> GetByProviderPaymentIdAsync(
+        string providerName, string providerPaymentId, CancellationToken ct = default)
+    {
+        var provider = providers.Get(providerName);
+
+        var payment = await payments.GetByProviderPaymentIdAsync(provider.Name, providerPaymentId, ct)
+            ?? throw new NotFoundException(nameof(Payment), providerPaymentId);
+
+        var booking = await bookings.GetByIdAsync(payment.BookingId, ct)
+            ?? throw new NotFoundException(nameof(Booking), payment.BookingId);
+
+        currentUser.EnsureOwnerOrAdmin(booking);
+
+        return payment;
+    }
+
+    // No user check: the caller is the provider, authenticated by the signature that ParseAndVerify checks.
     public async Task HandleNotificationAsync(
         string providerName, string rawBody, IReadOnlyDictionary<string, string> headers, CancellationToken ct = default)
     {

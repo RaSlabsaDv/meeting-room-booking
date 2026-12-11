@@ -129,6 +129,6 @@ public sealed class PaidBookingsApiTests(MeetingRoomsApiFactory factory) : IClas
         return (await response.Content.ReadFromJsonAsync<BookingResponse>())!;
     }
 
-    private async Task<List<BookingResponse>> GetScheduleAsync(int roomId, DateOnly date) =>
-        (await _client.GetFromJsonAsync<List<BookingResponse>>($"/api/rooms/{roomId}/bookings?date={date:yyyy-MM-dd}"))!;
+    private async Task<List<ScheduleEntryResponse>> GetScheduleAsync(int roomId, DateOnly date) =>
+        (await _client.GetFromJsonAsync<List<ScheduleEntryResponse>>($"/api/rooms/{roomId}/bookings?date={date:yyyy-MM-dd}"))!;
 }
