@@ -12,6 +12,8 @@ public static class DependencyInjection
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<IBookingService, BookingService>();
         services.AddScoped<IRoomService, RoomService>();
+        services.AddScoped<IPaymentService, PaymentService>();
+        services.AddScoped<CurrencyConverter>();
 
         return services;
     }

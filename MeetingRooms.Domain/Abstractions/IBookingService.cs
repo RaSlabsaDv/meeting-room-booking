@@ -6,7 +6,9 @@ public interface IBookingService
 {
     Task<Booking> GetByIdAsync(int bookingId, CancellationToken ct = default);
 
-    Task<Booking> CreateAsync(int roomId, string title, DateTimeOffset start, DateTimeOffset end, CancellationToken ct = default);
+    Task<Booking> CreateAsync(
+        int roomId, string title, DateTimeOffset start, DateTimeOffset end,
+        decimal? amount = null, string? currency = null, CancellationToken ct = default);
 
     Task<Booking> CancelAsync(int bookingId, CancellationToken ct = default);
 

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Testcontainers.PostgreSql;
 
 namespace MeetingRooms.IntegrationTests;
@@ -11,9 +12,10 @@ public sealed class MeetingRoomsApiFactory : WebApplicationFactory<Program>, IAs
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        // Development: Program.cs applies migrations (schema + seeded rooms) on startup.
+        // Development: Program.cs applies migrations (schema + seeded rooms and users) on startup.
         builder.UseEnvironment("Development");
         builder.UseSetting("ConnectionStrings:Default", _postgres.GetConnectionString());
+        builder.ConfigureTestServices(s => s.ReplaceExchangeRateProvider(new FakeExchangeRateProvider()));
     }
 
     public Task InitializeAsync() => _postgres.StartAsync();

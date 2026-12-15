@@ -7,12 +7,16 @@ public sealed record RoomResponse(
     string Name,
     int Capacity,
     string? Location,
-    bool IsActive)
+    bool IsActive,
+    decimal? PricePerHourEur,
+    bool IsPaid)
 {
     public static RoomResponse FromEntity(Room room) => new(
         room.Id,
         room.Name,
         room.Capacity,
         room.Location,
-        room.IsActive);
+        room.IsActive,
+        room.PricePerHourEur,
+        room.IsPaid);
 }

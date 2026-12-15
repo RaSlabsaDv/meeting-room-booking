@@ -30,11 +30,41 @@ namespace MeetingRooms.Persistence.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<decimal?>("AmountEur")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
                     b.Property<DateTimeOffset?>("CancelledAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset>("End")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal?>("ExchangeRate")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)");
+
+                    b.Property<DateOnly?>("ExchangeRateDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("ExchangeRateSource")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<decimal?>("OriginalAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<string>("OriginalCurrency")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)");
+
+                    b.Property<DateTimeOffset?>("PaymentExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal?>("PriceEur")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)");
 
                     b.Property<int>("RoomId")
                         .HasColumnType("integer");
@@ -52,13 +82,80 @@ namespace MeetingRooms.Persistence.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("UserId");
 
                     b.HasIndex("RoomId", "Status", "Start", "End");
 
                     b.ToTable("bookings", null, t =>
                         {
                             t.HasCheckConstraint("ck_bookings_end_after_start", "\"End\" > \"Start\"");
+                        });
+                });
+
+            modelBuilder.Entity("MeetingRooms.Domain.Entities.Payment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("AmountEur")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)");
+
+                    b.Property<int>("BookingId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("CheckoutUrl")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("ProviderPaymentId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("ProviderTransactionId")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BookingId");
+
+                    b.HasIndex("Provider", "ProviderPaymentId")
+                        .IsUnique();
+
+                    b.HasIndex(new[] { "BookingId" }, "ux_payments_booking_pending")
+                        .IsUnique()
+                        .HasFilter("\"Status\" = 'Pending'");
+
+                    b.ToTable("payments", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_payments_amount_positive", "\"AmountEur\" > 0");
                         });
                 });
 
@@ -86,6 +183,10 @@ namespace MeetingRooms.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<decimal?>("PricePerHourEur")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Name")
@@ -94,6 +195,8 @@ namespace MeetingRooms.Persistence.Migrations
                     b.ToTable("rooms", null, t =>
                         {
                             t.HasCheckConstraint("ck_rooms_capacity_positive", "\"Capacity\" > 0");
+
+                            t.HasCheckConstraint("ck_rooms_price_positive", "\"PricePerHourEur\" IS NULL OR \"PricePerHourEur\" > 0");
                         });
 
                     b.HasData(
@@ -111,7 +214,8 @@ namespace MeetingRooms.Persistence.Migrations
                             Capacity = 15,
                             IsActive = true,
                             Location = "Floor 1",
-                            Name = "Room2"
+                            Name = "Room2",
+                            PricePerHourEur = 20.00m
                         },
                         new
                         {
@@ -119,7 +223,8 @@ namespace MeetingRooms.Persistence.Migrations
                             Capacity = 30,
                             IsActive = true,
                             Location = "Floor 2",
-                            Name = "Room3"
+                            Name = "Room3",
+                            PricePerHourEur = 35.50m
                         },
                         new
                         {
@@ -131,11 +236,95 @@ namespace MeetingRooms.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("MeetingRooms.Domain.Entities.User", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+                    NpgsqlPropertyBuilderExtensions.HasIdentityOptions(b.Property<int>("Id"), 6L, null, null, null, null, null);
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("PasswordHash")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Email")
+                        .IsUnique();
+
+                    b.ToTable("users", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            Email = "admin@test.com",
+                            PasswordHash = "AQAAAAIAAYagAAAAECEuFqOOiDKU9JMJkRNettxeXTrOqwht8uuOoRlEWsnelcb07FOXB2sODskud2KcTA==",
+                            Role = "Admin"
+                        },
+                        new
+                        {
+                            Id = 2,
+                            Email = "user1@test.com",
+                            PasswordHash = "AQAAAAIAAYagAAAAELg7MRG0eMk1Hzclk36glGDnRJQvIjpDNfT3gf+3sEESwNTFPLDQVWrKlYOwWEjpcQ==",
+                            Role = "User"
+                        },
+                        new
+                        {
+                            Id = 3,
+                            Email = "user2@test.com",
+                            PasswordHash = "AQAAAAIAAYagAAAAEKBGPOA4siEUlOvgdhZ7TxOVVhnsqqZDmNfvv7gXN5GjZJ1ynapv7Fp3EcsZkiJLOw==",
+                            Role = "User"
+                        },
+                        new
+                        {
+                            Id = 4,
+                            Email = "user3@test.com",
+                            PasswordHash = "AQAAAAIAAYagAAAAEHWgB7o7/H0bedaaAOoOyU0s6GdP0hyWxlwZWevwjC/kSB/9OP2ikkBDeiV9m1qPEw==",
+                            Role = "User"
+                        },
+                        new
+                        {
+                            Id = 5,
+                            Email = "user4@test.com",
+                            PasswordHash = "AQAAAAIAAYagAAAAEDQ2edsVQcSFTKTCqq9Ig65io7IWG52A0vwRRJcBqtTMVoNi5LeL/U3TvHxcimxtaQ==",
+                            Role = "User"
+                        });
+                });
+
             modelBuilder.Entity("MeetingRooms.Domain.Entities.Booking", b =>
                 {
                     b.HasOne("MeetingRooms.Domain.Entities.Room", null)
                         .WithMany()
                         .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("MeetingRooms.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("MeetingRooms.Domain.Entities.Payment", b =>
+                {
+                    b.HasOne("MeetingRooms.Domain.Entities.Booking", null)
+                        .WithMany()
+                        .HasForeignKey("BookingId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

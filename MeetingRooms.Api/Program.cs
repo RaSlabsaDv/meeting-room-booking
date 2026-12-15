@@ -1,6 +1,11 @@
 using FluentValidation;
+using MeetingRooms.Api.Auth;
 using MeetingRooms.Api.Infrastructure;
+using MeetingRooms.Api.Payments;
 using MeetingRooms.Domain;
+using MeetingRooms.Domain.Abstractions;
+using MeetingRooms.Domain.Options;
+using MeetingRooms.Integrations;
 using MeetingRooms.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -8,14 +13,24 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers();
 builder.Services.AddValidatorsFromAssembly(typeof(Program).Assembly);
-builder.Services.AddOpenApi();
+builder.Services.AddOpenApi(o => o.AddDocumentTransformer<BearerSecuritySchemeTransformer>());
 
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<DomainExceptionHandler>();
 
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<ICurrentUser, HttpCurrentUser>();
+builder.Services.AddJwtAuthentication(builder.Configuration);
+
+builder.Services.AddOptions<BookingOptions>()
+    .BindConfiguration(BookingOptions.SectionName)
+    .Validate(o => o.PaymentWindow > TimeSpan.Zero, $"'{BookingOptions.SectionName}:PaymentWindow' must be positive.")
+    .ValidateOnStart();
+
 builder.Services
     .AddDomain()
-    .AddPersistence(builder.Configuration);
+    .AddPersistence(builder.Configuration)
+    .AddIntegrations(builder.Configuration);
 
 var app = builder.Build();
 
@@ -29,13 +44,17 @@ app.UseExceptionHandler();
 
 if (app.Environment.IsDevelopment())
 {
-    app.MapOpenApi();
+    app.MapOpenApi().AllowAnonymous();
+    app.MapMockPaymentEndpoints();
     app.UseSwaggerUI(o => o.SwaggerEndpoint("/openapi/v1.json", "Meeting Rooms API"));
 }
 else
 {
     app.UseHttpsRedirection();
 }
+
+app.UseAuthentication();
+app.UseAuthorization();
 
 app.MapControllers();
 

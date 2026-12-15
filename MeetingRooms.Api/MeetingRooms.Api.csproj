@@ -8,7 +8,9 @@
 
   <ItemGroup>
     <PackageReference Include="FluentValidation.DependencyInjectionExtensions" Version="12.2.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.14" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.15">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
@@ -19,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\MeetingRooms.Domain\MeetingRooms.Domain.csproj" />
     <ProjectReference Include="..\MeetingRooms.Persistence\MeetingRooms.Persistence.csproj" />
+    <ProjectReference Include="..\MeetingRooms.Integrations\MeetingRooms.Integrations.csproj" />
   </ItemGroup>
 
 </Project>

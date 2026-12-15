@@ -1,6 +1,7 @@
 <Solution>
   <Project Path="MeetingRooms.Api/MeetingRooms.Api.csproj" />
   <Project Path="MeetingRooms.Domain/MeetingRooms.Domain.csproj" />
+  <Project Path="MeetingRooms.Integrations/MeetingRooms.Integrations.csproj" />
   <Project Path="MeetingRooms.IntegrationTests/MeetingRooms.IntegrationTests.csproj" />
   <Project Path="MeetingRooms.Persistence/MeetingRooms.Persistence.csproj" />
 </Solution>

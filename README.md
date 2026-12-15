@@ -1,39 +1,62 @@
 # Meeting Room Booking API
 
-A small ASP.NET Core Web API for booking meeting rooms. It lists rooms, shows a room's daily schedule, creates bookings and cancels them. Booking rules are enforced in the domain layer, and every error is returned as ProblemDetails.
+An ASP.NET Core Web API for booking meeting rooms.
 
-## Architecture
+## 1. Overview
+
+- **Rooms.** Authenticated users can list rooms and see a room's daily schedule.
+- **Bookings with ownership.** Every booking belongs to the user who created it. Only the owner or an admin can view it in full or cancel it.
+- **JWT authentication.** Users log in with an email and password and get a bearer token. Every endpoint except login and the payment webhook needs that token.
+- **Paid rooms.** A room has an optional hourly price in EUR. A booking in a free room is confirmed at once. A booking in a paid room waits for payment within a payment window.
+- **Payments.** Payments go through a provider abstraction. The only implementation is a Mock provider with HMAC-signed webhooks and a development-only endpoint that completes a payment.
+- **Currency conversion.** For a paid room the user sends an amount and a currency. The API converts the amount to EUR with live rates from Frankfurter, behind its own abstraction, and requires it to cover the price.
+
+Business rules are enforced in the domain layer. Every error is returned as ProblemDetails.
+
+## 2. Architecture
 
 ```
-MeetingRooms.Api  ──►  MeetingRooms.Domain  ◄──  MeetingRooms.Persistence
-        └───────────────────────────────────────────────┘
-                  (only for DI registration)
+MeetingRooms.Api ─────────► MeetingRooms.Domain ◄───────── MeetingRooms.Persistence
+       │                            ▲
+       │                            └──────────────────── MeetingRooms.Integrations
+       └──► Persistence, Integrations  (only to register them in DI)
 ```
 
 | Project | Responsibility |
 |---|---|
-| **MeetingRooms.Domain** | Entities (`Room`, `Booking`) with their invariants, domain exceptions, repository interfaces and the domain services (`BookingService`, `RoomService`). It has no references to EF Core or ASP.NET Core. |
-| **MeetingRooms.Persistence** | EF Core `AppDbContext` for PostgreSQL, entity configurations, seed data, migrations and the repository implementations. |
-| **MeetingRooms.Api** | Controllers, request/response DTOs, FluentValidation validators, a global exception handler that returns ProblemDetails, and DI setup. Controllers contain no business rules. |
-| **MeetingRooms.IntegrationTests** | End-to-end tests against a real PostgreSQL instance started by Testcontainers. |
+| **MeetingRooms.Domain** | Entities (`Room`, `Booking`, `Payment`, `User`) and their invariants, enums, domain exceptions, abstractions (repositories, `ICurrentUser`, `IPaymentProvider`, `IPaymentProviderResolver`, `IExchangeRateProvider`), domain services (`BookingService`, `RoomService`, `PaymentService`, `CurrencyConverter`), the ownership checks (`Authorization/BookingAccess`) and `BookingOptions`. It references only `Microsoft.Extensions.*` abstractions (DI, Options, Logging), not EF Core or ASP.NET Core. |
+| **MeetingRooms.Persistence** | EF Core `AppDbContext` for PostgreSQL, entity configurations, seed data (rooms, users), migrations and the repository implementations. |
+| **MeetingRooms.Integrations** | External providers: `MockPaymentProvider` with its `PaymentProviderResolver`, and `FrankfurterExchangeRateProvider`, a typed `HttpClient`. |
+| **MeetingRooms.Api** | Controllers, minimal-API mock payment endpoint, DTOs, FluentValidation validators, JWT authentication, `HttpCurrentUser`, the global exception handler and DI setup. Controllers contain no business rules. |
+| **MeetingRooms.IntegrationTests** | End-to-end tests against a real PostgreSQL started by Testcontainers. |
 
-Key decisions:
-- **Dependency inversion.** Repository interfaces are defined in Domain and implemented with EF Core in Persistence, so the business rules do not depend on data access.
-- **Invariants live in the entities.** `Booking.Create(...)` rejects invalid data, and `Booking.Cancel(...)` changes the status in one direction only. Properties have private setters.
-- **Rules that need the database live in services.** For example, the overlap check is in `BookingService`.
-- The services are in Domain to keep the solution simple. In a larger system they would move to a separate Application layer.
+**Where business rules live**
+- **Invariants live in the entities.** Examples: `Booking.Create` checks the period and calculates the price, `Booking.ConfirmPayment` rejects a late payment, and `Payment.Succeed` and `Payment.Fail` only move a payment out of `Pending`. Properties have private setters, so a status changes only through these methods.
+- **Rules that need the database, the current user or an external service live in the domain services.** Examples: the overlap check, the ownership checks, starting a payment and handling a payment notification.
+- **The services live in Domain to keep the solution small.** In a larger system they would move to a separate Application layer.
 
-## Tech stack
+**Why providers are behind abstractions.** Booking and payment logic depends only on `IPaymentProvider` and `IExchangeRateProvider`.
+- A provider can be replaced through configuration and DI without changing the business rules.
+- Tests replace the exchange-rate provider with a fake, so they never call the real API.
+- Provider details stay in Integrations: HTTP calls, signature formats and the provider's error codes.
 
-.NET 10, ASP.NET Core, EF Core with Npgsql, PostgreSQL 17, FluentValidation, OpenAPI with Swagger UI, xUnit, Testcontainers and FluentAssertions.
+**Authentication is an API-layer concern.** The domain sees only `ICurrentUser` (`UserId`, `IsAdmin`). `HttpCurrentUser` in the API reads it from the JWT claims. The project uses its own small `User` entity with `PasswordHasher<User>` (PBKDF2, from the ASP.NET Core shared framework) and issues JWTs itself, instead of using ASP.NET Core Identity. The reasons:
+- The task needs only login and two roles. Identity would add its own tables, `UserManager`/`SignInManager` and cookie defaults, and none of that is used.
+- The `User` table stays under the same EF configuration and seeding as the rest of the model.
+- The domain does not depend on Identity types.
 
-## Prerequisites
+## 3. Tech stack
 
-- .NET 10 SDK
-- Docker. To run the tests, your user must be able to use Docker without `sudo`.
+.NET 10, ASP.NET Core (controllers + one minimal-API endpoint), EF Core 10 with Npgsql, PostgreSQL 17, JWT Bearer authentication, FluentValidation, Microsoft.AspNetCore.OpenApi with Swagger UI, `IHttpClientFactory`, xUnit, FluentAssertions, Testcontainers and `Microsoft.Extensions.TimeProvider.Testing` (`FakeTimeProvider`).
+
+## 4. Prerequisites
+
+- .NET 10 SDK.
+- Docker. The tests start PostgreSQL with Testcontainers, so your user must be able to use Docker **without `sudo`**.
 - Optional: the EF Core CLI (`dotnet tool install --global dotnet-ef`), needed only to run migrations manually.
+- Internet access, but only for currency conversion at runtime. The tests do not call external APIs.
 
-## Setup and run
+## 5. Setup and run
 
 1. **Start PostgreSQL**
 
@@ -49,124 +72,506 @@ Key decisions:
    dotnet run --project MeetingRooms.Api
    ```
 
-   In the Development environment, migrations are applied automatically on startup and the seed rooms are inserted.
+   The default `http` launch profile listens on `http://localhost:5069` in the Development environment. The `https` profile also listens on `https://localhost:7065`.
 
-   To apply migrations manually instead:
+   In Development, pending migrations are applied automatically on startup, which also creates the seed rooms and users. To apply them manually:
 
    ```bash
    dotnet ef database update -p MeetingRooms.Persistence -s MeetingRooms.Api
    ```
 
-3. **Open Swagger UI** at `https://localhost:<port>/swagger`. The port is printed in the console. The raw OpenAPI document is at `/openapi/v1.json`.
+3. **Open Swagger UI** at `http://localhost:5069/swagger`. The OpenAPI document is at `/openapi/v1.json`. Swagger UI, the OpenAPI document and the mock payment endpoint exist only in Development.
 
-## API reference
+4. **Log in and authorize**
+   1. In Swagger UI, call `POST /api/auth/login` with one of the [test credentials](#6-test-credentials).
+   2. Copy `accessToken` from the response.
+   3. Click **Authorize** and paste the token without the `Bearer ` prefix. Swagger adds the prefix itself.
 
-| Method | Route | Description | Responses |
+   Tokens are valid for 60 minutes (`Jwt:ExpirationMinutes`).
+
+**Configuration keys**
+
+| Key | Where | Default / dev value | Purpose |
 |---|---|---|---|
-| `GET` | `/api/rooms` | List all rooms | `200` |
-| `GET` | `/api/rooms/{roomId}/bookings?date=YYYY-MM-DD` | Active bookings of a room that overlap the selected UTC day, ordered by start time | `200`, `400`, `404` |
-| `GET` | `/api/bookings/{id}` | Get a booking by id, including cancelled ones | `200`, `404` |
-| `POST` | `/api/bookings` | Create a booking | `201`, `400`, `404`, `409` |
-| `POST` | `/api/bookings/{id}/cancel` | Cancel a booking. The record is kept. | `200`, `404`, `409` |
+| `ConnectionStrings:Default` | Development | local compose database | PostgreSQL connection |
+| `Jwt:Issuer`, `Jwt:Audience` | `appsettings.json` | `MeetingRooms.Api` | Token issuer and audience |
+| `Jwt:ExpirationMinutes` | `appsettings.json` | `60` | Token lifetime |
+| `Jwt:SigningKey` | Development | dev-only key | HMAC-SHA256 key, at least 32 bytes. The app does not start without it. |
+| `Booking:PaymentWindow` | `appsettings.json` | `00:15:00` | Time to pay for a paid booking. Must be positive. |
+| `Payments:DefaultProvider` | `appsettings.json` | `Mock` | Payment provider used for new payments. The app does not start if it is missing or unknown. |
+| `Payments:Mock:CheckoutBaseUrl` | Development | `http://localhost:5069/mock-checkout` | Base of the mock checkout URL |
+| `Payments:Mock:Secret` | Development | dev-only secret | HMAC key for mock webhooks |
+| `ExchangeRates:Provider` | `appsettings.json` | `Frankfurter` | Exchange-rate implementation. The app does not start if it is unknown. |
+| `ExchangeRates:Frankfurter:BaseUrl` | `appsettings.json` | `https://api.frankfurter.dev/v2/` | Frankfurter API base. Must be an absolute URL. |
+| `ExchangeRates:Frankfurter:Timeout` | `appsettings.json` | `00:00:05` | HTTP timeout. Must be positive. |
 
-### Create a booking
+Outside Development, set the secrets through environment variables or a secret store (for example `Jwt__SigningKey`, `Payments__Mock__Secret`, `ConnectionStrings__Default`).
+
+## 6. Test credentials
+
+Seeded by `MeetingRooms.Persistence/Seed/UserSeed.cs`:
+
+| Id | Email | Password | Role |
+|---|---|---|---|
+| 1 | `admin@test.com` | `Admin123!` | Admin |
+| 2 | `user1@test.com` | `User123!` | User |
+| 3 | `user2@test.com` | `User123!` | User |
+| 4 | `user3@test.com` | `User123!` | User |
+| 5 | `user4@test.com` | `User123!` | User |
+
+Email matching is case-insensitive. Seeded rooms (`RoomSeed.cs`):
+
+| Id | Name | Capacity | Location | Active | Price per hour |
+|---|---|---|---|---|---|
+| 1 | Room1 | 10 | Floor 1 | yes | free |
+| 2 | Room2 | 15 | Floor 1 | yes | 20.00 EUR |
+| 3 | Room3 | 30 | Floor 2 | yes | 35.50 EUR |
+| 4 | Room4 | 50 | Floor 3 | **no** | free |
+
+## 7. API reference
+
+Access levels:
+- **Anonymous:** no token needed.
+- **Authenticated:** any valid token.
+- **Owner:** the user who created the booking.
+- **Owner/Admin:** the owner or any user with the Admin role.
+
+A request without a valid token to a non-anonymous endpoint returns `401` with an empty body.
+
+| Method | Route | Access | Description | Status codes |
+|---|---|---|---|---|
+| `POST` | `/api/auth/login` | Anonymous | Exchange email and password for a JWT | `200`, `400`, `401` |
+| `GET` | `/api/rooms` | Authenticated | List all rooms, with price and `isPaid` | `200`, `401` |
+| `GET` | `/api/rooms/{roomId}/bookings?date=YYYY-MM-DD` | Authenticated | Confirmed bookings of the room that overlap the UTC day, ordered by start. Reduced fields. | `200`, `400`, `401`, `404` |
+| `POST` | `/api/bookings` | Authenticated | Create a booking owned by the current user. Paid rooms need `amount` + `currency`. | `201`, `400`, `401`, `404`, `409`, `503` |
+| `GET` | `/api/bookings/{id}` | Owner/Admin | Full booking, including price and conversion data | `200`, `401`, `403`, `404` |
+| `POST` | `/api/bookings/{id}/cancel` | Owner/Admin | Cancel a `Confirmed` or `PendingPayment` booking. The row is kept. | `200`, `401`, `403`, `404`, `409` |
+| `POST` | `/api/bookings/{id}/payments` | Owner | Start a payment for a `PendingPayment` booking, or return the existing pending one | `201`, `401`, `403`, `404`, `409` |
+| `POST` | `/api/payments/webhooks/{provider}` | Anonymous (provider signature) | Payment provider notification. The `{provider}` match is case-insensitive, for example `mock`. | `200`, `400`, `404` |
+| `POST` | `/api/payments/mock/{providerPaymentId}/complete?outcome=succeeded\|failed` | Owner/Admin, **Development only** | Simulate the user finishing mock checkout | `200`, `400`, `401`, `403`, `404` |
+
+### Login
+
+```http
+POST /api/auth/login
+Content-Type: application/json
+
+{ "email": "user1@test.com", "password": "User123!" }
+```
+
+`200 OK`:
+
+```json
+{
+  "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "expiresAt": "2026-12-11T06:38:56.7975458+00:00"
+}
+```
+
+A wrong password and an unknown email both return the same `401`. The password check runs against a dummy hash for unknown emails, so the response time does not reveal which emails exist.
+
+The token carries the claims `sub` (user id), `email` and `role` (`User` or `Admin`).
+
+### Create a booking in a free room
 
 ```http
 POST /api/bookings
+Authorization: Bearer <token>
 Content-Type: application/json
 
 {
   "roomId": 1,
   "title": "Standup",
-  "start": "2026-12-10T10:00:00Z",
-  "end": "2026-12-10T11:00:00Z"
+  "start": "2031-03-10T09:00:00Z",
+  "end": "2031-03-10T10:00:00Z"
 }
 ```
 
-`201 Created`, with a `Location: /api/bookings/1` header:
+`201 Created`, `Location: /api/bookings/1`:
 
 ```json
 {
   "id": 1,
   "roomId": 1,
+  "userId": 2,
   "title": "Standup",
-  "start": "2026-12-10T10:00:00+00:00",
-  "end": "2026-12-10T11:00:00+00:00",
-  "status": "Active",
-  "cancelledAt": null
+  "start": "2031-03-10T09:00:00+00:00",
+  "end": "2031-03-10T10:00:00+00:00",
+  "status": "Confirmed",
+  "priceEur": null,
+  "paymentExpiresAt": null,
+  "cancelledAt": null,
+  "originalAmount": null,
+  "originalCurrency": null,
+  "amountEur": null,
+  "exchangeRate": null,
+  "exchangeRateDate": null,
+  "exchangeRateSource": null
 }
 ```
 
-### Error example (overlap)
+### Create a booking in a paid room with amount and currency
 
-`409 Conflict`, `Content-Type: application/problem+json`:
+Room2 costs 20.00 EUR/h, so 1.5 hours cost 30.00 EUR. The user offers 40 USD.
+
+```http
+POST /api/bookings
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "roomId": 2,
+  "title": "Planning",
+  "start": "2031-03-10T13:00:00Z",
+  "end": "2031-03-10T14:30:00Z",
+  "amount": 40,
+  "currency": "USD"
+}
+```
+
+`201 Created`, `Location: /api/bookings/2`:
+
+```json
+{
+  "id": 2,
+  "roomId": 2,
+  "userId": 2,
+  "title": "Planning",
+  "start": "2031-03-10T13:00:00+00:00",
+  "end": "2031-03-10T14:30:00+00:00",
+  "status": "PendingPayment",
+  "priceEur": 30.00,
+  "paymentExpiresAt": "2026-12-11T05:53:57.4251361+00:00",
+  "cancelledAt": null,
+  "originalAmount": 40,
+  "originalCurrency": "USD",
+  "amountEur": 36.80,
+  "exchangeRate": 0.92,
+  "exchangeRateDate": "2026-12-10",
+  "exchangeRateSource": "Frankfurter"
+}
+```
+
+The rate and its date come from Frankfurter at the time of the request; `0.92` is an example.
+
+### Start a payment
+
+```http
+POST /api/bookings/2/payments
+Authorization: Bearer <token>
+```
+
+`201 Created`:
+
+```json
+{
+  "paymentId": 1,
+  "provider": "Mock",
+  "providerPaymentId": "mock_9b01f25990de42b8a039fb309b8afa9e",
+  "checkoutUrl": "http://localhost:5069/mock-checkout/mock_9b01f25990de42b8a039fb309b8afa9e",
+  "amountEur": 30.00,
+  "status": "Pending"
+}
+```
+
+The payment amount is always the booking's `priceEur`, not the converted `amountEur`. Calling the endpoint again while the payment is `Pending` returns the same payment.
+
+### Webhook
+
+The provider sends the raw JSON body and an HMAC signature header. No JWT is needed.
+
+```bash
+BODY='{"providerPaymentId":"mock_9b01f25990de42b8a039fb309b8afa9e","transactionId":"tx_123","status":"succeeded"}'
+SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "dev-only-mock-webhook-secret" | sed 's/^.* //')
+
+curl -i -X POST http://localhost:5069/api/payments/webhooks/mock \
+  -H "Content-Type: application/json" \
+  -H "X-Mock-Signature: $SIG" \
+  --data "$BODY"
+```
+
+The response is `200 OK` with an empty body, both for a processed notification and for a duplicate. After a success, the booking is `Confirmed` and shows up in the room schedule:
+
+```json
+[
+  {
+    "id": 2,
+    "roomId": 2,
+    "title": "Planning",
+    "start": "2031-03-10T13:00:00+00:00",
+    "end": "2031-03-10T14:30:00+00:00",
+    "status": "Confirmed"
+  }
+]
+```
+
+### Error responses (ProblemDetails)
+
+Overlap, `409 Conflict`, `Content-Type: application/problem+json`:
 
 ```json
 {
   "type": "https://tools.ietf.org/html/rfc9110#section-15.5.10",
   "title": "Booking conflict",
   "status": 409,
-  "detail": "Room 1 already has an active booking that overlaps the requested time."
+  "detail": "Room 1 is already booked for part of 2031-03-10T09:30:00.0000000+00:00 – 2031-03-10T10:30:00.0000000+00:00.",
+  "traceId": "00-df0d3bc29befb5ff401f31d8bd4ae61f-52827ac8abc6adb2-00"
 }
 ```
 
-The `title` and `detail` text above is an example; the exact wording depends on the exception.
+Request validation, `400 Bad Request`:
 
-## Business rules
+```json
+{
+  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+  "title": "Validation failed",
+  "status": 400,
+  "errors": {
+    "Title": ["'Title' must not be empty."],
+    "End": ["'End' must be strictly after 'Start'."],
+    "Amount": ["'Amount' and 'Currency' must be provided together."]
+  },
+  "traceId": "00-9c6f37cb64089b47d9e040051a84e961-b60a7d774e19c96e-00"
+}
+```
 
-- A booking must **end strictly after it starts**.
-- **Active bookings for the same room cannot overlap.** Two bookings overlap when `existing.Start < new.End && new.Start < existing.End`.
-- **Back-to-back bookings are allowed.** A booking may start exactly when another one ends.
-- **Cancelling** a booking sets its status to `Cancelled` and records `CancelledAt`. The row stays in the database, and the time slot becomes free. Cancelling an already cancelled booking returns `409`.
-- "Active" means "not cancelled". Bookings in the past are still active.
-- **Schedule for a date.** The schedule returns the room's active bookings that overlap any part of that day in UTC, `[date 00:00 UTC, date+1 00:00 UTC)`, ordered by start time. This includes bookings that start the day before or end the day after.
-- All times are stored and compared in **UTC**.
-- **Inactive rooms** cannot be booked and return `409`. Their schedule can still be viewed.
-- The database is **seeded** with sample rooms, each with a name, location and capacity.
+Somebody else's booking, `403 Forbidden`:
 
-## Validation and error handling
+```json
+{
+  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.4",
+  "title": "Forbidden",
+  "status": 403,
+  "detail": "Booking 2 is available only to its owner or an admin.",
+  "traceId": "00-ff170d00e15027bc725ac161dd91ee87-16096ad04327b473-00"
+}
+```
 
-- **Request validation.** FluentValidation checks the room id, a non-empty title, that start and end are present, and that end is after start. Invalid requests return `400` with `ValidationProblemDetails`.
-- **Domain invariants** are checked again inside the entities, so the rules hold no matter where the domain is called from.
-- **A global exception handler** (`IExceptionHandler` + `AddProblemDetails`) maps exceptions to ProblemDetails:
+## 8. Booking lifecycle
 
-| Exception | Status |
-|---|---|
-| Validation errors (FluentValidation, domain validation) | `400` |
-| `NotFoundException` | `404` |
-| `BookingConflictException`, `BookingAlreadyCancelledException`, `RoomUnavailableException` | `409` |
-| Anything else | `500`, without leaking internal details |
+```
+                    create (free room)
+   ──────────────────────────────────────────────►  Confirmed ──cancel──► Cancelled
+                                                       ▲
+   create (paid room)                                  │ success webhook, before PaymentExpiresAt
+   ──────────────────►  PendingPayment ────────────────┘
+                            │  │  │
+                            │  │  └── cancel ─────────────────────────► Cancelled
+                            │  └───── failure webhook ─────────────────► PaymentFailed
+                            └──────── success webhook at/after
+                                      PaymentExpiresAt ────────────────► Expired (payment → RefundRequired)
+```
 
-## Tests
-
-The integration tests use `WebApplicationFactory<Program>` and a real PostgreSQL 17 container started by **Testcontainers**. The factory runs the API in the Development environment, so migrations and seed data are applied, and it points the connection string at the container. Each test uses its own future UTC date, so the tests do not affect each other.
-
-| # | Scenario | Expected |
+| Method on `Booking` | Allowed from | To |
 |---|---|---|
-| 1 | Create a valid booking | `201`, and the booking appears in `GET /api/rooms/1/bookings?date=...` |
-| 2 | Create a booking that overlaps an active booking | `409` |
-| 3 | Create a booking that starts exactly when another ends | `201` |
-| 4 | Cancel a booking | It disappears from the schedule, and the same slot can be booked again |
+| `ConfirmPayment(now)` | `PendingPayment`, and only if `now < PaymentExpiresAt`. Otherwise `PaymentWindowExpiredException` and the status does not change. | `Confirmed` |
+| `FailPayment()` | `PendingPayment` | `PaymentFailed` |
+| `Expire(now)` | `PendingPayment`, and only if `now >= PaymentExpiresAt` | `Expired` |
+| `Cancel(now)` | `Confirmed`, `PendingPayment` (sets `CancelledAt`) | `Cancelled` |
 
-Run them with:
+Any other transition throws `InvalidBookingStateException` and returns `409`. `PaymentFailed`, `Expired` and `Cancelled` are final.
+
+**Price and payment window.**
+- `PriceEur = hours × PricePerHourEur`. Partial hours are charged pro rata, and the result is rounded to cents with `MidpointRounding.AwayFromZero`.
+- `PaymentExpiresAt = now + Booking:PaymentWindow`, which is 15 minutes by default.
+
+**Which bookings block a slot.** A booking blocks its slot if it is `Confirmed`, or if it is `PendingPayment` with `PaymentExpiresAt > now`. Two bookings overlap when `existing.Start < new.End && new.Start < existing.End`, so back-to-back bookings are allowed. The overlap query compares against the current time, so an unpaid booking stops blocking its slot as soon as its window passes. No background job is needed for that, and the row keeps the status `PendingPayment` until something else changes it.
+
+**Late payment.** A success notification that arrives at or after `PaymentExpiresAt` does not confirm the booking. Someone else may already have the slot. The booking moves to `Expired`, the payment becomes `RefundRequired`, and a warning is logged. A success for a booking that is no longer `PendingPayment` for another reason (for example `Cancelled`) also marks the payment `RefundRequired`.
+
+**Other rules.**
+- All times are stored and compared in UTC.
+- Inactive rooms cannot be booked (`409`), but their schedule can still be read.
+- Bookings in the past are allowed.
+
+## 9. Payments
+
+**Abstraction.** `IPaymentProvider` in Domain has three members:
+- `Name`;
+- `CreatePaymentAsync(bookingId, amountEur, description)`, which returns a `ProviderPaymentId` and a `CheckoutUrl`;
+- `ParseAndVerify(rawBody, headers)`, which returns a `PaymentNotification` or throws `InvalidPaymentSignatureException`.
+
+`IPaymentProviderResolver` has two members:
+- `GetDefault()`, used to start payments;
+- `Get(name)`, used for webhooks. An unknown name gives `404`.
+
+**Default provider selection.**
+- At startup, `AddIntegrations` scans the Integrations assembly for classes that implement `IPaymentProvider` and have a `[PaymentProvider("Name")]` attribute.
+- Each one is registered as a keyed singleton. Keys are lower-case, so lookups are case-insensitive.
+- `Payments:DefaultProvider` selects the provider used for new payments. Startup fails if the key is missing or names an unregistered provider, or if two providers share a name.
+
+**Adding a provider.**
+1. Add a class in `MeetingRooms.Integrations` that implements `IPaymentProvider` and is marked with `[PaymentProvider("Stripe")]`. The name here is an example.
+2. Put its settings under `Payments:Stripe`.
+3. Optionally, set `Payments:DefaultProvider` to `Stripe`.
+
+Its webhook URL is then `/api/payments/webhooks/stripe`. The booking and payment logic does not change.
+
+**Mock provider (`Mock`).**
+- **`CreatePaymentAsync`** returns `ProviderPaymentId = "mock_" + Guid` and `CheckoutUrl = {Payments:Mock:CheckoutBaseUrl}/{providerPaymentId}`. The checkout URL is only illustrative: the API does not serve that page.
+- **Webhook body:** `{ "providerPaymentId", "transactionId", "status": "succeeded" | "failed" }`.
+- **Signature:** the header `X-Mock-Signature` must be the lower-case hex HMAC-SHA256 of the exact raw body, keyed with `Payments:Mock:Secret`. The comparison uses `CryptographicOperations.FixedTimeEquals`. A missing or wrong signature gives `400`. A correctly signed but malformed body, or an unknown `status`, also gives `400`.
+
+**Webhook behaviour** (`PaymentService.HandleNotificationAsync`). The webhook body is read raw, because the signature covers the exact bytes. Then the service:
+1. Resolves the provider. An unknown provider gives `404`.
+2. Verifies the signature.
+3. Finds the payment by `(Provider, ProviderPaymentId)`. An unknown payment gives `404`.
+4. Applies the outcome:
+   - **Success:** the booking becomes `Confirmed` and the payment `Succeeded`. A late success, or a success for a booking that is no longer pending, instead gives `RefundRequired` (see the late-payment rule in section 8).
+   - **Failure:** the payment becomes `Failed`. The booking becomes `PaymentFailed` if it is still `PendingPayment`.
+
+The payment and the booking are saved in one `SaveChanges`, so the update is atomic.
+
+**Idempotency.**
+- **Repeated notifications.** A notification for a payment that is no longer `Pending` (`Succeeded`, `Failed`, `RefundRequired`) is logged and ignored, and the webhook still returns `200`. Provider retries and duplicates are safe, and a failure that arrives after a success does not change anything.
+- **One pending payment per booking.** A partial unique index `ux_payments_booking_pending` on `payments ("BookingId") WHERE "Status" = 'Pending'` enforces it.
+- **Repeated start.** `StartPayment` returns the existing pending payment, with the same `PaymentId`, `ProviderPaymentId` and `CheckoutUrl`, without calling the provider again.
+- **Concurrent starts.** If two requests race and the index rejects the second insert (PostgreSQL `23505`), the loser reloads and returns the winner's pending payment.
+- **Unique provider ids.** `(Provider, ProviderPaymentId)` is unique.
+
+**Starting a payment.** All of these must hold:
+- the caller is the booking owner (admins are not an exception);
+- the booking is `PendingPayment` (otherwise `409`);
+- the payment window is still open (otherwise `409 Payment window expired`).
+
+**Development-only mock completion.** `POST /api/payments/mock/{providerPaymentId}/complete?outcome=succeeded|failed`:
+- builds and signs a notification exactly as the Mock provider would, and runs it through the same `HandleNotificationAsync` as the real webhook;
+- needs a JWT of the booking owner or an admin;
+- is mapped only in the Development environment.
+
+## 10. Currency conversion
+
+**Assumption.**
+- Room prices are in EUR.
+- For a **paid** room the user must send `amount` and `currency` when creating a booking. The API converts the amount to EUR and requires the converted amount to be **≥ `PriceEur`**. Otherwise it returns `400` ("does not cover the price").
+- Payment is then made in EUR for exactly `PriceEur`.
+- Free rooms ignore `amount` and `currency`, and no rate is fetched.
+
+**Request rules.**
+- **Validator:** `amount` and `currency` must be sent together or not at all. `amount` must be > 0, and `currency` must be 3 letters in any case.
+- **Domain:** the currency is stored in upper case. A paid booking without them gets `400`.
+- **Order of checks:** the overlap check runs before the rate is fetched, so a booking for an occupied slot does not call the external API.
+
+**Abstraction and provider.**
+- Domain defines `IExchangeRateProvider.GetRateAsync(from, to)`, which returns an `ExchangeRate(From, To, Rate, Date, Source)`.
+- The implementation is `FrankfurterExchangeRateProvider`, a typed `HttpClient` that calls `GET {BaseUrl}rate/{from}/{to}` on the Frankfurter API v2 (`https://api.frankfurter.dev/v2/`). The response looks like `{ "date": "2026-12-10", "base": "USD", "quote": "EUR", "rate": 0.91964 }`.
+
+**What is stored on the booking.**
+
+| Field | Column | Meaning |
+|---|---|---|
+| `OriginalAmount` | `numeric(18,2)` | Amount as sent by the user |
+| `OriginalCurrency` | `varchar(3)` | Upper-case currency code |
+| `AmountEur` | `numeric(18,2)` | Converted amount |
+| `ExchangeRate` | `numeric(18,6)` | Rate actually used |
+| `ExchangeRateDate` | `date` | Date the rate is published for |
+| `ExchangeRateSource` | `varchar(50)` | `Frankfurter`, or `Identity` for EUR |
+
+**Rounding.**
+1. The provider rate is rounded to 6 decimals.
+2. `AmountEur` is calculated as `Math.Round(amount × rate, 2)`.
+
+Both steps use `MidpointRounding.AwayFromZero`. The stored values always satisfy `round(OriginalAmount × ExchangeRate, 2) = AmountEur`.
+
+**EUR shortcut.** For `EUR` the converter uses rate `1`, today's date and source `Identity`, without calling the provider.
+
+**Errors.**
+
+| Case | Exception | Status |
+|---|---|---|
+| Frankfurter answers `404` or `422` (unknown or invalid currency) | `UnsupportedCurrencyException` | `400` |
+| Network error, non-success status (for example `5xx`), timeout or unreadable body | `ExchangeRateUnavailableException` | `503`, and no booking is created |
+
+**Replacing the provider.**
+1. Implement `IExchangeRateProvider` in Integrations.
+2. Add a `case` for it in `AddExchangeRateProvider` (`MeetingRooms.Integrations/DependencyInjection.cs`).
+3. Set `ExchangeRates:Provider` to its name.
+
+`BookingService` and `CurrencyConverter` do not change. Tests replace the provider in DI with `FakeExchangeRateProvider`.
+
+## 11. Authorization rules
+
+- **Fallback policy.** Every endpoint requires an authenticated user unless it is explicitly `[AllowAnonymous]`. Only login, the webhook and the dev-only OpenAPI document are anonymous.
+- **Booking details** (`GET /api/bookings/{id}`) and **cancellation**: owner or admin, otherwise `403`.
+- **Payment data** goes only to the booking owner (start payment) or to the owner or an admin (mock completion).
+- **Starting a payment:** owner only. An admin may view and cancel any booking but does not pay for other users.
+- **Room list and room schedule** are visible to every authenticated user. The schedule returns a reduced DTO, `ScheduleEntryResponse` (`id`, `roomId`, `title`, `start`, `end`, `status`), with no owner, price, payment or currency data.
+- **Single check.** All ownership checks go through `BookingAccess.EnsureOwnerOrAdmin` and `BookingAccess.EnsureOwner` (extension methods on `ICurrentUser` in Domain).
+- **403 vs 404.** The booking is loaded first, so an unknown id returns `404` and an existing booking owned by someone else returns `403`. This follows the task requirement and tells the client exactly what went wrong. The trade-off is that a user can find out that a booking id exists. Ids are sequential anyway, and nothing about the booking is revealed. Returning `404` for other users' bookings would hide that, if it ever matters.
+
+## 12. Error handling
+
+`DomainExceptionHandler` (an `IExceptionHandler`, with `AddProblemDetails`) maps exceptions to ProblemDetails. Every response includes a `traceId`.
+
+| Exception | Status | Title |
+|---|---|---|
+| `FluentValidation.ValidationException` | `400` | Validation failed (`ValidationProblemDetails` with `errors`) |
+| `DomainValidationException` | `400` | Validation failed |
+| `InvalidPaymentSignatureException` | `400` | Invalid payment signature |
+| `UnsupportedCurrencyException` | `400` | Unsupported currency |
+| `ForbiddenException` | `403` | Forbidden |
+| `NotFoundException` | `404` | Resource not found |
+| `BookingConflictException` | `409` | Booking conflict |
+| `PaymentWindowExpiredException` | `409` | Payment window expired |
+| `InvalidPaymentStateException` | `409` | Invalid payment state |
+| `InvalidBookingStateException` | `409` | Invalid booking state |
+| `RoomUnavailableException` | `409` | Room unavailable |
+| `ExchangeRateUnavailableException` | `503` | Exchange rate unavailable |
+| Anything else | `500` | Generic ProblemDetails, without internal details |
+
+A failed login returns `401` from the controller. A missing or invalid token returns `401` from the JWT middleware.
+
+## 13. Tests
 
 ```bash
 dotnet test
 ```
 
-Docker must be running. You do not need to run `docker compose`, because the tests start their own container.
+Docker must be running; you do not need `docker compose`.
+- Each test class starts its own PostgreSQL 17 container with Testcontainers.
+- `WebApplicationFactory<Program>` runs the API in Development, so migrations and seed data are applied.
+- Each test uses its own future date, so tests do not affect each other.
 
-## Known limitations
+**No external APIs.**
+- **Exchange rates:** the factory replaces `IExchangeRateProvider` with `FakeExchangeRateProvider`, which returns a fixed rate or throws and counts its calls.
+- **Payments:** they use the in-process Mock provider. Webhooks are signed by a test helper, `MockWebhook`, which does not reuse the provider code.
+- **Time:** time-dependent tests replace `TimeProvider` with `FakeTimeProvider`.
 
-- **Concurrency.** The overlap check runs in the application, so two simultaneous requests for the same slot could both pass it. A database-level guarantee could use a PostgreSQL exclusion constraint:
-  `EXCLUDE USING gist (room_id WITH =, tstzrange(start, "end", '[)') WITH &&) WHERE (status = 'Active')`
-  Another option is a `Serializable` transaction with retry.
-- No authentication or authorization.
-- The optional UI was not implemented because of time constraints. The API can be explored through Swagger UI.
-- The development connection string is stored in `appsettings.Development.json`. In production it should come from environment variables or a secret store.
-- Rooms cannot be activated or deactivated through the API. `IsActive` comes from the seed data.
+| Test class | Covers |
+|---|---|
+| `AuthApiTests` | Login success, case-insensitive email, wrong password and unknown email (same `401`), empty password `400`, and that the issued token identifies the user |
+| `RoomsApiTests` | Room list and schedule need a token (`401`) and are available to a regular user |
+| `BookingsApiTests` | Create (`201`, Location, appears in schedule), overlap `409`, back-to-back `201`, cancel frees the slot, owner = current user, `401` without a token, ownership on cancel and on `GET` (other user `403`, owner and admin `200`), unknown id `404` |
+| `PaidBookingsApiTests` | Free room is confirmed without a price, paid room is `PendingPayment` with price and expiry, an unpaid booking blocks the slot until it expires, schedule shows only `Confirmed`, cancelling a pending booking frees the slot, double cancel `409` |
+| `PaymentsApiTests` | Success webhook confirms, failure webhook fails and frees the slot, duplicate success is a no-op, failure after success is ignored, invalid signature `400` with no change, late success → `Expired` + `RefundRequired`, start payment for another user's booking `403`, starting twice returns the same payment, schedule hides owner and financial fields, dev mock completion (other user `403`, owner and admin `200`) |
+| `CurrencyConversionApiTests` | USD at a fixed rate is converted and stored, EUR uses rate 1 without calling the provider, rate is rounded to 6 decimals first (including a midpoint case), occupied slot `409` without calling the provider, amount that does not cover the price `400`, missing amount/currency `400`, provider unavailable `503` with no booking created, unsupported currency `400`, free room ignores amount/currency, invalid amount/currency combinations `400` |
 
-## AI usage
+## 14. Assumptions
+
+- Room prices are in EUR. Payment is always in EUR for exactly `PriceEur`.
+- The `amount` and `currency` sent with a paid booking are the payer's declared amount. They are only checked to cover the price. Any excess is not charged, refunded or stored as credit.
+- Partial hours are charged pro rata.
+- All times are UTC. The schedule date is a UTC day, `[date 00:00, date+1 00:00)`.
+- Bookings in the past are allowed.
+- Users and the Admin role come only from the seed data.
+- An admin can view and cancel any booking but cannot pay for another user's booking.
+- A cancelled or failed booking keeps its row. Only the status changes.
+
+## 15. Known limitations
+
+- **No background job for expired bookings.** Unpaid bookings stop blocking their slot through the overlap query (`PaymentExpiresAt > now`). Their status stays `PendingPayment` until a late webhook moves them to `Expired`. A scheduled job could mark them `Expired`.
+- **Overlap is checked in the application.** Two simultaneous requests for the same slot can both pass it. The external rate call sits between the check and the insert, which widens that window for paid rooms. A PostgreSQL exclusion constraint would close it at the database level:
+  `EXCLUDE USING gist ("RoomId" WITH =, tstzrange("Start", "End", '[)') WITH &&) WHERE ("Status" = 'Confirmed')`. Such a constraint cannot cover `PendingPayment`, because whether that booking holds its slot depends on the current time. A `Serializable` transaction with retry is the alternative.
+- **Mock provider only.** There is no real payment provider and no checkout page. Refunds are not executed: `RefundRequired` is only a status, plus a warning in the log.
+- **Orphaned provider payment.** If two start-payment requests race, the losing request has already created a payment at the provider, and nothing references it.
+- **Mock settings are checked late.** The Mock provider validates `CheckoutBaseUrl` and `Secret` when it is first resolved, not at startup. Only `Payments:DefaultProvider` is checked at startup. Both settings exist only in `appsettings.Development.json`.
+- **Limited user management.** There is no registration, password change, refresh token or token revocation.
+- **Dev secrets in the repository.** The JWT signing key, the mock webhook secret and the connection string are in `appsettings.Development.json`. In production they must come from environment variables or a secret store.
+- **Rates are not cached.** Frankfurter rates are reference rates, blended across sources by default, and every paid booking in a non-EUR currency makes one HTTP call.
+- **No UI.** The API is explored through Swagger UI.
+- **Room management.** Rooms cannot be created, changed or activated through the API. `IsActive` and prices come from the seed data.
+
+## 16. AI usage
 
 An AI coding assistant (Claude Code) was used during implementation. These are the prompts I used:
 
@@ -228,4 +633,68 @@ Tests:
 4. Cancelled booking disappears from the schedule and the same slot can be booked again.
 
 Run `dotnet test` and fix failures until all pass.
+```
+
+### Day 2 prompts
+
+**1. User table configuration**
+```
+Конфігурація User, унікальний індекс на Email, FK Booking.OwnerId → User.
+```
+
+**2. Seed users**
+```
+add new seed:four users and admin@test.com with genereted hash
+```
+
+**3. Fix DI so migrations can build the host**
+```
+оренні міграції будує весь застосунок, а в Development ASP.NET Core перевіряє DI-граф. BookingService тепер вимагає ICurrentUser, якого ще ніхто не зареєстрував, тож хост не збирається, і EF не може отримати DbContext.
+```
+
+**4. auth tests**
+```
+Тести:
+4 старі тести з авторизованим клієнтом;
+без токена → 401;
+чуже скасування → 403, бронювання лишається активним;
+адмін скасовує чуже → 200;
+OwnerId = поточний користувач.
+```
+
+**5. Booking statuses**
+```
+BookingStatus: PendingPayment, Confirmed, PaymentFailed, Expired, Cancelled (старий Active стає Confirmed).
+```
+
+**6. Payment tests**
+```
+Yes, add the partial unique index on payments (BookingId) WHERE Status = 'Pending' in a new migration. If SaveChanges in StartPaymentAsync fails with a unique violation (PostgresException SqlState 23505), reload the existing Pending payment for the booking and return it. Keep it simple.
+
+
+Tests (Mock provider, FakeTimeProvider, a helper that builds a signed webhook body):
+1. Paid booking -> start payment -> success webhook -> booking Confirmed, in schedule.
+2. Failure webhook -> booking PaymentFailed, same slot can be booked again.
+3. Duplicate success webhook -> 200, booking still Confirmed, exactly one Payment, unchanged.
+4. Failure after success for the same payment -> 200, ignored.
+5. Invalid signature -> 400, nothing changes.
+6. Late success after PaymentExpiresAt -> booking Expired, payment RefundRequired, not in schedule.
+7. Another user starts payment for someone else's booking -> 403.
+8. Starting payment twice returns the same ProviderPaymentId.
+
+Run `dotnet build` and `dotnet test` until all pass. Do not touch README.
+```
+
+**7. Exchange tests**
+
+Tests (replace IExchangeRateProvider with a fake via ConfigureTestServices; never call the real API in tests):
+1. Paid booking with 50 USD at fixed rate 0.9 -> 201, AmountEur 45.00, rate 0.9, original amount/currency stored.
+2. Paid booking in EUR -> rate 1, provider not called.
+3. Amount that does not cover the price after conversion -> 400.
+4. Paid booking without amount/currency -> 400.
+5. Rate provider unavailable -> 503, no booking created.
+6. Free room ignores amount/currency.
+Update existing paid-booking tests to send a sufficient amount.
+
+Run `dotnet build` and `dotnet test` until all pass. Do not touch README.
 ```
