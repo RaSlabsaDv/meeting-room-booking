@@ -1,5 +1,6 @@
 using FluentValidation;
 using MeetingRooms.Api.Auth;
+using MeetingRooms.Api.Background;
 using MeetingRooms.Api.Infrastructure;
 using MeetingRooms.Api.Payments;
 using MeetingRooms.Domain;
@@ -25,7 +26,10 @@ builder.Services.AddJwtAuthentication(builder.Configuration);
 builder.Services.AddOptions<BookingOptions>()
     .BindConfiguration(BookingOptions.SectionName)
     .Validate(o => o.PaymentWindow > TimeSpan.Zero, $"'{BookingOptions.SectionName}:PaymentWindow' must be positive.")
+    .Validate(o => o.ExpirationJobInterval > TimeSpan.Zero, $"'{BookingOptions.SectionName}:ExpirationJobInterval' must be positive.")
     .ValidateOnStart();
+
+builder.Services.AddHostedService<ExpirePendingBookingsService>();
 
 builder.Services
     .AddDomain()

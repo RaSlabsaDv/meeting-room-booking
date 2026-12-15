@@ -86,9 +86,12 @@ public sealed class BookingService(
 
     public async Task<Booking> CancelAsync(int bookingId, CancellationToken ct = default)
     {
-        // Read without a lock only to find the room to lock.
-        var roomId = (await bookings.GetByIdAsync(bookingId, ct)
-            ?? throw new NotFoundException(nameof(Booking), bookingId)).RoomId;
+        // Read without a lock to find the room to lock, and to reject other users before they can hold that lock.
+        var unlocked = await bookings.GetByIdAsync(bookingId, ct)
+            ?? throw new NotFoundException(nameof(Booking), bookingId);
+
+        currentUser.EnsureOwnerOrAdmin(unlocked);
+        var roomId = unlocked.RoomId;
 
         Booking? cancelled = null;
 
@@ -101,6 +104,7 @@ public sealed class BookingService(
             var booking = await bookings.GetForUpdateAsync(bookingId, txCt)
                 ?? throw new NotFoundException(nameof(Booking), bookingId);
 
+            // Repeated on the locked row, so the decision rests on the state that is actually changed.
             currentUser.EnsureOwnerOrAdmin(booking);
 
             var now = timeProvider.GetUtcNow();

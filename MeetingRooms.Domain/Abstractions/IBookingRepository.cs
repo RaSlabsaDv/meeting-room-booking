@@ -15,9 +15,15 @@ public interface IBookingRepository
         int roomId, DateTimeOffset start, DateTimeOffset end, DateTimeOffset nowUtc, CancellationToken ct = default);
 
     // Moves PendingPayment bookings of the room whose payment window ended at or before nowUtc and that overlap
-    // [start, end) to Expired, directly in the database. Call it while holding the room lock. Returns the number moved.
-    Task<int> ExpireOverlappingPendingAsync(
+    // [start, end) to Expired, and their Pending payments to Cancelled, directly in the database.
+    // Call it while holding the room lock: it waits for rows other transactions hold, so every overdue booking
+    // in the interval is expired before the caller's insert.
+    Task<ExpirationResult> ExpireOverlappingPendingAsync(
         int roomId, DateTimeOffset start, DateTimeOffset end, DateTimeOffset nowUtc, CancellationToken ct = default);
+
+    // The same for every room, without a room lock, for the background job. Bookings another transaction holds
+    // locked are skipped rather than waited for, and expired by a later run; correctness never depends on this run.
+    Task<ExpirationResult> ExpireOverduePendingAsync(DateTimeOffset nowUtc, CancellationToken ct = default);
 
     Task<IReadOnlyList<Booking>> GetConfirmedForRoomInRangeAsync(int roomId, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default);
 
