@@ -1,5 +1,7 @@
+using FluentValidation;
 using MeetingRooms.Api.Contracts;
 using MeetingRooms.Domain.Abstractions;
+using MeetingRooms.Domain.Availability;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 
@@ -8,7 +10,11 @@ namespace MeetingRooms.Api.Controllers;
 [ApiController]
 [Route("api/rooms")]
 [Produces("application/json")]
-public sealed class RoomsController(IRoomService roomService, IBookingService bookingService) : ControllerBase
+public sealed class RoomsController(
+    IRoomService roomService,
+    IBookingService bookingService,
+    IRoomAvailabilityService availabilityService,
+    IValidator<AvailabilityQuery> availabilityValidator) : ControllerBase
 {
     [HttpGet]
     [ProducesResponseType<IReadOnlyList<RoomResponse>>(StatusCodes.Status200OK)]
@@ -29,5 +35,33 @@ public sealed class RoomsController(IRoomService roomService, IBookingService bo
     {
         var schedule = await bookingService.GetScheduleAsync(roomId, date, ct);
         return Ok(schedule.Select(ScheduleEntryResponse.FromEntity).ToList());
+    }
+
+    [HttpGet("availability")]
+    [EndpointSummary("Find rooms and times where a meeting fits")]
+    [EndpointDescription(
+        "Returns every active room with enough seats, in the given location and within the budget, and every start time " +
+        "on the quarter hour at which the meeting fits between existing bookings, ordered by start and then room " +
+        "(at most 200). 'from' and 'to' are ISO 8601 with 'Z' or an offset ('+' encoded as %2B); the range is at most " +
+        "30 days and past times are skipped. Results are advisory: they are read without locks, so booking a " +
+        "suggested slot can still return 409 if someone else took it meanwhile.")]
+    [ProducesResponseType<AvailabilityResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<AvailabilityResponse>> SearchAvailability(
+        [FromQuery] AvailabilityQuery query, CancellationToken ct)
+    {
+        await availabilityValidator.ValidateAndThrowAsync(query, ct);
+
+        var search = new AvailabilitySearch(
+            IsoInstant.Parse(query.From!),
+            IsoInstant.Parse(query.To!),
+            TimeSpan.FromMinutes(query.DurationMinutes!.Value),
+            query.Participants!.Value,
+            query.Location,
+            query.MaxBudgetEur);
+
+        var result = await availabilityService.SearchAsync(search, ct);
+        return Ok(AvailabilityResponse.FromResult(search, result));
     }
 }

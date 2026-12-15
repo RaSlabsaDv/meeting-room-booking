@@ -9,6 +9,9 @@ public sealed class UnitOfWork(AppDbContext db) : IUnitOfWork
     // How long a statement in the transaction may wait for a row lock before failing with 55P03.
     private const string SetLockTimeoutSql = "SET LOCAL lock_timeout = '5s'";
 
+    // Npgsql cannot begin a read-only transaction by itself, so this is its first statement.
+    private const string SetReadOnlySql = "SET TRANSACTION READ ONLY";
+
     public async Task ExecuteInTransactionAsync(Func<CancellationToken, Task> work, CancellationToken ct = default)
     {
         // Translated outside the execution strategy, so a retrying strategy still gets to retry transient errors first.
@@ -47,5 +50,35 @@ public sealed class UnitOfWork(AppDbContext db) : IUnitOfWork
         {
             throw translated;
         }
+    }
+
+    public async Task ExecuteReadOnlyAsync(Func<CancellationToken, Task> work, CancellationToken ct = default)
+    {
+        if (db.Database.CurrentTransaction is not null)
+        {
+            // Already inside a transaction: its isolation level cannot change any more, so join it.
+            await work(ct);
+            return;
+        }
+
+        var strategy = db.Database.CreateExecutionStrategy();
+
+        await strategy.ExecuteAsync(async () =>
+        {
+            try
+            {
+                await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+                await db.Database.ExecuteSqlRawAsync(SetReadOnlySql, ct);
+
+                await work(ct);
+
+                await transaction.CommitAsync(ct);
+            }
+            catch
+            {
+                db.ChangeTracker.Clear();
+                throw;
+            }
+        });
     }
 }

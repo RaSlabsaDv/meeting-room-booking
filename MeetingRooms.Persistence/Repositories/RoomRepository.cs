@@ -1,4 +1,5 @@
 using MeetingRooms.Domain.Abstractions;
+using MeetingRooms.Domain.Availability;
 using MeetingRooms.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 
@@ -19,4 +20,12 @@ public sealed class RoomRepository(AppDbContext db) : IRoomRepository
 
     public Task<bool> ExistsAsync(int roomId, CancellationToken ct = default) =>
         db.Rooms.AnyAsync(r => r.Id == roomId, ct);
+
+    public async Task<IReadOnlyList<RoomCandidate>> GetSearchCandidatesAsync(int minCapacity, CancellationToken ct = default) =>
+        await db.Rooms
+            .AsNoTracking()
+            .Where(r => r.IsActive && r.Capacity >= minCapacity)
+            .OrderBy(r => r.Id)
+            .Select(r => new RoomCandidate(r.Id, r.Name, r.Capacity, r.Location, r.PricePerHourEur))
+            .ToListAsync(ct);
 }
