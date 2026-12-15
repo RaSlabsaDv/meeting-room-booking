@@ -10,6 +10,23 @@ public sealed class BookingRepository(AppDbContext db) : IBookingRepository
     public Task<Booking?> GetByIdAsync(int id, CancellationToken ct = default) =>
         db.Bookings.FirstOrDefaultAsync(b => b.Id == id, ct);
 
+    public async Task<Booking?> GetForUpdateAsync(int id, CancellationToken ct = default)
+    {
+        RowLocks.EnsureInTransaction(db);
+
+        // A tracking query would return an already tracked instance with its stale values, so drop it first.
+        foreach (var tracked in db.Bookings.Local.Where(b => b.Id == id).ToList())
+            db.Entry(tracked).State = EntityState.Detached;
+
+        // SELECT * does not include the xmin system column that backs the concurrency token.
+        // ToListAsync keeps EF from wrapping the locking query in a subquery.
+        var rows = await db.Bookings
+            .FromSql($"""SELECT *, xmin FROM bookings WHERE "Id" = {id} FOR NO KEY UPDATE""")
+            .ToListAsync(ct);
+
+        return rows.SingleOrDefault();
+    }
+
     public Task<bool> HasActiveOverlapAsync(
         int roomId, DateTimeOffset start, DateTimeOffset end, DateTimeOffset nowUtc, CancellationToken ct = default) =>
         db.Bookings.AnyAsync(b =>

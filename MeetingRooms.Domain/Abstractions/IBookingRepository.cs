@@ -6,6 +6,10 @@ public interface IBookingRepository
 {
     Task<Booking?> GetByIdAsync(int id, CancellationToken ct = default);
 
+    // Locks the booking row until the transaction ends and returns its current state as a fresh tracked instance;
+    // an instance of it read earlier through this repository is no longer tracked. Take the room lock first.
+    Task<Booking?> GetForUpdateAsync(int id, CancellationToken ct = default);
+
     // Active = Confirmed, or PendingPayment whose payment window has not expired at nowUtc.
     Task<bool> HasActiveOverlapAsync(
         int roomId, DateTimeOffset start, DateTimeOffset end, DateTimeOffset nowUtc, CancellationToken ct = default);

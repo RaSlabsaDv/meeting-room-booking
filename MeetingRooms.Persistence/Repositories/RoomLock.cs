@@ -8,9 +8,7 @@ public sealed class RoomLock(AppDbContext db) : IRoomLock
 {
     public async Task<Room?> AcquireAsync(int roomId, CancellationToken ct = default)
     {
-        // Outside a transaction the row lock would be released as soon as the statement ends.
-        if (db.Database.CurrentTransaction is null)
-            throw new InvalidOperationException("A room lock can only be taken inside a transaction.");
+        RowLocks.EnsureInTransaction(db);
 
         // FOR NO KEY UPDATE conflicts with itself, so callers locking the same room queue up, but not with the
         // KEY SHARE lock that inserting a booking takes on its room for the foreign key check.

@@ -14,6 +14,9 @@ public sealed class PaymentConfiguration : IEntityTypeConfiguration<Payment>
             t.HasCheckConstraint("ck_payments_amount_positive", "\"AmountEur\" > 0"));
 
         builder.HasKey(p => p.Id);
+
+        // See BookingConfiguration.
+        builder.Property<uint>(ConcurrencyToken.PropertyName).IsRowVersion();
         builder.Property(p => p.Id).UseIdentityByDefaultColumn();
 
         builder.Property(p => p.Provider)

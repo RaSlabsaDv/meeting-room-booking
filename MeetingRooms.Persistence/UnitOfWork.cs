@@ -22,20 +22,25 @@ public sealed class UnitOfWork(AppDbContext db) : IUnitOfWork
             }
 
             var strategy = db.Database.CreateExecutionStrategy();
-            var attempt = 0;
 
             await strategy.ExecuteAsync(async () =>
             {
-                // A retry starts clean: entities added by the failed attempt must not be saved again.
-                if (attempt++ > 0)
+                try
+                {
+                    await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+                    await db.Database.ExecuteSqlRawAsync(SetLockTimeoutSql, ct);
+
+                    await work(ct);
+
+                    await transaction.CommitAsync(ct);
+                }
+                catch
+                {
+                    // The transaction rolled back, so tracked changes no longer match the database. Dropping them keeps
+                    // a retry, or a later SaveChanges in the same request, from writing them again.
                     db.ChangeTracker.Clear();
-
-                await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-                await db.Database.ExecuteSqlRawAsync(SetLockTimeoutSql, ct);
-
-                await work(ct);
-
-                await transaction.CommitAsync(ct);
+                    throw;
+                }
             });
         }
         catch (Exception ex) when (PostgresErrorTranslator.TryTranslate(ex, out var translated))

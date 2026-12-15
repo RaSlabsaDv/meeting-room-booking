@@ -109,6 +109,10 @@ public sealed class Booking
         Status = BookingStatus.Expired;
     }
 
+    // The slot went to another booking before this one's payment arrived, so it can no longer be confirmed.
+    public void ExpireBecauseSlotTaken() =>
+        MoveTo(BookingStatus.Expired, BookingStatus.PendingPayment);
+
     public void Cancel(DateTimeOffset nowUtc)
     {
         MoveTo(BookingStatus.Cancelled, BookingStatus.Confirmed, BookingStatus.PendingPayment);

@@ -19,6 +19,10 @@ public sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
             t.HasCheckConstraint("ck_bookings_end_after_start", "\"End\" > \"Start\""));
 
         builder.HasKey(b => b.Id);
+
+        // Optimistic concurrency on PostgreSQL's xmin system column: an UPDATE of a row someone else changed since it
+        // was read fails with DbUpdateConcurrencyException. A safeguard under the room and row locks.
+        builder.Property<uint>(ConcurrencyToken.PropertyName).IsRowVersion();
         builder.Property(b => b.Id).UseIdentityByDefaultColumn();
 
         builder.Property(b => b.Title)

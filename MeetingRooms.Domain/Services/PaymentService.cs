@@ -8,10 +8,14 @@ using Microsoft.Extensions.Logging;
 
 namespace MeetingRooms.Domain.Services;
 
+// Every change to a booking or its payments runs under the booking's room lock (room, then booking, then payment),
+// the same lock BookingService takes, and never while waiting for the payment provider.
 public sealed class PaymentService(
     IPaymentRepository payments,
     IBookingRepository bookings,
     IPaymentProviderResolver providers,
+    IRoomLock roomLock,
+    IUnitOfWork unitOfWork,
     ICurrentUser currentUser,
     TimeProvider timeProvider,
     ILogger<PaymentService> logger) : IPaymentService
@@ -23,32 +27,61 @@ public sealed class PaymentService(
 
         // Admins may view and cancel any booking, but paying stays with the owner.
         currentUser.EnsureOwner(booking);
-
-        if (booking.Status != BookingStatus.PendingPayment)
-            throw new InvalidBookingStateException(bookingId, booking.Status, BookingStatus.Confirmed);
-
-        var now = timeProvider.GetUtcNow();
-        if (now >= booking.PaymentExpiresAt)
-            throw new PaymentWindowExpiredException(bookingId, booking.PaymentExpiresAt!.Value);
+        EnsurePayable(booking, timeProvider.GetUtcNow());
 
         // A repeated start returns the same checkout instead of creating a second payment at the provider.
         var pending = await payments.GetPendingForBookingAsync(bookingId, ct);
         if (pending is not null)
             return pending;
 
+        // The network call happens outside the transaction, so it never holds the room lock.
         var provider = providers.GetDefault();
         var amountEur = booking.PriceEur!.Value;
         var created = await provider.CreatePaymentAsync(booking.Id, amountEur, booking.Title, ct);
 
-        var payment = Payment.Create(
-            booking.Id, provider.Name, created.ProviderPaymentId, created.CheckoutUrl, amountEur, now);
+        Payment? result = null;
 
-        // A concurrent call may have saved its Pending payment between our check and this insert.
-        if (!await payments.TryAddPendingAsync(payment, ct))
-            return await payments.GetPendingForBookingAsync(bookingId, ct)
-                ?? throw new InvalidOperationException($"Pending payment for booking {bookingId} was not found after a conflict.");
+        await unitOfWork.ExecuteInTransactionAsync(async txCt =>
+        {
+            _ = await roomLock.AcquireAsync(booking.RoomId, txCt)
+                ?? throw new NotFoundException(nameof(Room), booking.RoomId);
 
-        return payment;
+            var locked = await bookings.GetForUpdateAsync(bookingId, txCt)
+                ?? throw new NotFoundException(nameof(Booking), bookingId);
+
+            var now = timeProvider.GetUtcNow();
+
+            // The booking may have been cancelled, expired or paid for while the provider was called.
+            try
+            {
+                EnsurePayable(locked, now);
+            }
+            catch (Exception ex) when (ex is InvalidBookingStateException or PaymentWindowExpiredException)
+            {
+                LogOrphanedProviderPayment(provider.Name, created.ProviderPaymentId, bookingId, ex.Message);
+                throw;
+            }
+
+            // A concurrent start that got the lock first already saved a Pending payment.
+            var existing = await payments.GetPendingForBookingAsync(bookingId, txCt);
+            if (existing is not null)
+            {
+                LogOrphanedProviderPayment(provider.Name, created.ProviderPaymentId, bookingId, "another payment was started first");
+                result = existing;
+                return;
+            }
+
+            var payment = Payment.Create(
+                locked.Id, provider.Name, created.ProviderPaymentId, created.CheckoutUrl, amountEur, now);
+
+            // Kept as a safety net: every insert of a Pending payment holds the room lock, so this should not conflict.
+            result = await payments.TryAddPendingAsync(payment, txCt)
+                ? payment
+                : await payments.GetPendingForBookingAsync(bookingId, txCt)
+                  ?? throw new InvalidOperationException($"Pending payment for booking {bookingId} was not found after a conflict.");
+        }, ct);
+
+        return result!;
     }
 
     public async Task<Payment> GetByProviderPaymentIdAsync(
@@ -68,39 +101,88 @@ public sealed class PaymentService(
     }
 
     // No user check: the caller is the provider, authenticated by the signature that ParseAndVerify checks.
+    // Answers 200 for every notification it has handled or already handled, so the provider stops retrying.
     public async Task HandleNotificationAsync(
         string providerName, string rawBody, IReadOnlyDictionary<string, string> headers, CancellationToken ct = default)
     {
         var provider = providers.Get(providerName);
         var notification = provider.ParseAndVerify(rawBody, headers);
 
+        // Read without a lock only to find the room to lock.
         var payment = await payments.GetByProviderPaymentIdAsync(provider.Name, notification.ProviderPaymentId, ct)
             ?? throw new NotFoundException(nameof(Payment), notification.ProviderPaymentId);
 
-        // Providers retry webhooks, so a notification for a completed payment is a duplicate.
-        if (payment.Status != PaymentStatus.Pending)
-        {
-            logger.LogInformation(
-                "Ignoring notification for payment {PaymentId}: it is already {Status}.", payment.Id, payment.Status);
-            return;
-        }
+        var roomId = (await bookings.GetByIdAsync(payment.BookingId, ct)
+            ?? throw new NotFoundException(nameof(Booking), payment.BookingId)).RoomId;
 
-        var booking = await bookings.GetByIdAsync(payment.BookingId, ct)
-            ?? throw new NotFoundException(nameof(Booking), payment.BookingId);
+        try
+        {
+            await unitOfWork.ExecuteInTransactionAsync(
+                txCt => ApplyNotificationAsync(payment.Id, payment.BookingId, roomId, notification, txCt), ct);
+        }
+        catch (BookingConflictException ex) when (ex.Reason == BookingConflictReason.Overlap)
+        {
+            // Confirming hit the exclusion constraint: another booking holds the slot. The provider has taken the money,
+            // so the payment needs a refund. This is not the provider's error, so it still gets 200.
+            logger.LogWarning(ex,
+                "Payment {PaymentId} succeeded, but the slot of booking {BookingId} is taken by another booking. Refund required.",
+                payment.Id, payment.BookingId);
+
+            await unitOfWork.ExecuteInTransactionAsync(
+                txCt => ApplySlotTakenAsync(payment.Id, payment.BookingId, roomId, notification, txCt), ct);
+        }
+        catch (BookingConflictException ex) when (ex.Reason == BookingConflictReason.ConcurrentChange)
+        {
+            // Another request changed this payment or booking first. If that settled the payment, this
+            // notification is a duplicate; if it is still Pending, fail so the provider retries.
+            var current = await payments.GetByProviderPaymentIdAsync(provider.Name, notification.ProviderPaymentId, ct);
+            if (current?.Status == PaymentStatus.Pending)
+                throw;
+
+            logger.LogInformation(ex,
+                "Ignoring notification for payment {PaymentId}: a concurrent request already settled it as {Status}.",
+                payment.Id, current?.Status);
+        }
+    }
+
+    private async Task ApplyNotificationAsync(
+        int paymentId, int bookingId, int roomId, PaymentNotification notification, CancellationToken ct)
+    {
+        _ = await roomLock.AcquireAsync(roomId, ct)
+            ?? throw new NotFoundException(nameof(Room), roomId);
+
+        var booking = await bookings.GetForUpdateAsync(bookingId, ct)
+            ?? throw new NotFoundException(nameof(Booking), bookingId);
+        var payment = await payments.GetForUpdateAsync(paymentId, ct)
+            ?? throw new NotFoundException(nameof(Payment), paymentId);
 
         var now = timeProvider.GetUtcNow();
 
-        switch (notification.Outcome)
+        switch (payment.Status, notification.Outcome)
         {
-            case PaymentNotificationOutcome.Succeeded:
+            case (PaymentStatus.Pending, PaymentNotificationOutcome.Succeeded):
                 ApplySuccess(payment, booking, notification.ProviderTransactionId, now);
                 break;
 
-            case PaymentNotificationOutcome.Failed:
+            case (PaymentStatus.Pending, PaymentNotificationOutcome.Failed):
                 payment.Fail(notification.ProviderTransactionId, now);
                 if (booking.Status == BookingStatus.PendingPayment)
                     booking.FailPayment();
                 break;
+
+            // The booking was cancelled while its checkout was open, and the user paid anyway.
+            case (PaymentStatus.Cancelled, PaymentNotificationOutcome.Succeeded):
+                payment.RequireRefund(notification.ProviderTransactionId, now);
+                logger.LogWarning(
+                    "Payment {PaymentId} succeeded after booking {BookingId} was cancelled. Refund required.",
+                    payment.Id, booking.Id);
+                break;
+
+            case (_, PaymentNotificationOutcome.Succeeded or PaymentNotificationOutcome.Failed):
+                // Providers retry webhooks, so a notification for a settled payment is a duplicate.
+                logger.LogInformation(
+                    "Ignoring notification for payment {PaymentId}: it is already {Status}.", payment.Id, payment.Status);
+                return;
 
             default:
                 throw new ArgumentOutOfRangeException(
@@ -108,6 +190,28 @@ public sealed class PaymentService(
         }
 
         // Payment and booking share one DbContext, so this saves both atomically.
+        await payments.SaveChangesAsync(ct);
+    }
+
+    private async Task ApplySlotTakenAsync(
+        int paymentId, int bookingId, int roomId, PaymentNotification notification, CancellationToken ct)
+    {
+        _ = await roomLock.AcquireAsync(roomId, ct)
+            ?? throw new NotFoundException(nameof(Room), roomId);
+
+        var booking = await bookings.GetForUpdateAsync(bookingId, ct)
+            ?? throw new NotFoundException(nameof(Booking), bookingId);
+        var payment = await payments.GetForUpdateAsync(paymentId, ct)
+            ?? throw new NotFoundException(nameof(Payment), paymentId);
+
+        if (payment.Status != PaymentStatus.Pending)
+            return;
+
+        if (booking.Status == BookingStatus.PendingPayment)
+            booking.ExpireBecauseSlotTaken();
+
+        payment.RequireRefund(notification.ProviderTransactionId, timeProvider.GetUtcNow());
+
         await payments.SaveChangesAsync(ct);
     }
 
@@ -137,4 +241,19 @@ public sealed class PaymentService(
                 payment.Id, booking.Id, booking.PaymentExpiresAt);
         }
     }
+
+    private static void EnsurePayable(Booking booking, DateTimeOffset now)
+    {
+        if (booking.Status != BookingStatus.PendingPayment)
+            throw new InvalidBookingStateException(booking.Id, booking.Status, BookingStatus.Confirmed);
+
+        if (now >= booking.PaymentExpiresAt)
+            throw new PaymentWindowExpiredException(booking.Id, booking.PaymentExpiresAt!.Value);
+    }
+
+    private void LogOrphanedProviderPayment(string provider, string providerPaymentId, int bookingId, string reason) =>
+        logger.LogWarning(
+            "Provider payment {Provider}/{ProviderPaymentId} for booking {BookingId} is orphaned: {Reason}. "
+            + "It was created at the provider but not saved; it must not be completed.",
+            provider, providerPaymentId, bookingId, reason);
 }

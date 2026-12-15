@@ -12,6 +12,15 @@ internal static class PostgresErrorTranslator
 {
     public static bool TryTranslate(Exception exception, [NotNullWhen(true)] out Exception? translated)
     {
+        if (exception is DbUpdateConcurrencyException)
+        {
+            translated = new BookingConflictException(
+                BookingConflictReason.ConcurrentChange,
+                "The booking was changed by a concurrent request. Please retry.",
+                exception);
+            return true;
+        }
+
         translated = FindPostgresException(exception) switch
         {
             // The exclusion constraint caught an overlap that the checks under the room lock should already have rejected.
@@ -26,7 +35,10 @@ internal static class PostgresErrorTranslator
 
             // Should not happen with one lock order everywhere; reported as a conflict if it does.
             { SqlState: PostgresErrorCodes.DeadlockDetected } pg =>
-                new BookingConflictException("The booking conflicted with a concurrent change. Please retry.", pg),
+                new BookingConflictException(
+                    BookingConflictReason.ConcurrentChange,
+                    "The booking conflicted with a concurrent change. Please retry.",
+                    pg),
 
             _ => null
         };
@@ -42,7 +54,8 @@ internal static class PostgresErrorTranslator
             .FirstOrDefault();
 
         return booking is null
-            ? new BookingConflictException("The room is already booked for part of this period.", pg)
+            ? new BookingConflictException(
+                BookingConflictReason.Overlap, "The room is already booked for part of this period.", pg)
             : new BookingConflictException(booking.RoomId, booking.Start, booking.End, pg);
     }
 

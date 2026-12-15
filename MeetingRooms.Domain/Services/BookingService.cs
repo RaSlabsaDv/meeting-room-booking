@@ -1,6 +1,7 @@
 using MeetingRooms.Domain.Abstractions;
 using MeetingRooms.Domain.Authorization;
 using MeetingRooms.Domain.Entities;
+using MeetingRooms.Domain.Enums;
 using MeetingRooms.Domain.Exceptions;
 using MeetingRooms.Domain.Options;
 using Microsoft.Extensions.Options;
@@ -9,6 +10,7 @@ namespace MeetingRooms.Domain.Services;
 
 public sealed class BookingService(
     IBookingRepository bookings,
+    IPaymentRepository payments,
     IRoomRepository rooms,
     IRoomLock roomLock,
     IUnitOfWork unitOfWork,
@@ -84,15 +86,43 @@ public sealed class BookingService(
 
     public async Task<Booking> CancelAsync(int bookingId, CancellationToken ct = default)
     {
-        var booking = await bookings.GetByIdAsync(bookingId, ct)
-            ?? throw new NotFoundException(nameof(Booking), bookingId);
+        // Read without a lock only to find the room to lock.
+        var roomId = (await bookings.GetByIdAsync(bookingId, ct)
+            ?? throw new NotFoundException(nameof(Booking), bookingId)).RoomId;
 
-        currentUser.EnsureOwnerOrAdmin(booking);
+        Booking? cancelled = null;
 
-        booking.Cancel(timeProvider.GetUtcNow());
-        await bookings.SaveChangesAsync(ct);
+        await unitOfWork.ExecuteInTransactionAsync(async txCt =>
+        {
+            // Same lock as creation and payment notifications, so a cancellation cannot interleave with a confirmation.
+            _ = await roomLock.AcquireAsync(roomId, txCt)
+                ?? throw new NotFoundException(nameof(Room), roomId);
 
-        return booking;
+            var booking = await bookings.GetForUpdateAsync(bookingId, txCt)
+                ?? throw new NotFoundException(nameof(Booking), bookingId);
+
+            currentUser.EnsureOwnerOrAdmin(booking);
+
+            var now = timeProvider.GetUtcNow();
+            var wasConfirmed = booking.Status == BookingStatus.Confirmed;
+            booking.Cancel(now);
+
+            foreach (var payment in await payments.GetForBookingForUpdateAsync(bookingId, txCt))
+            {
+                // The money for a confirmed booking was taken and has to go back.
+                if (wasConfirmed && payment.Status == PaymentStatus.Succeeded)
+                    payment.RequireRefundForCancelledBooking();
+
+                // A checkout still open at the provider: if it succeeds later, the webhook flags it for refund.
+                else if (payment.Status == PaymentStatus.Pending)
+                    payment.Cancel(now);
+            }
+
+            await bookings.SaveChangesAsync(txCt);
+            cancelled = booking;
+        }, ct);
+
+        return cancelled!;
     }
 
     public async Task<IReadOnlyList<Booking>> GetScheduleAsync(int roomId, DateOnly date, CancellationToken ct = default)
