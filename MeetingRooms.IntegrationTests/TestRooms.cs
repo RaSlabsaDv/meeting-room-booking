@@ -6,7 +6,7 @@ namespace MeetingRooms.IntegrationTests;
 public static class TestRooms
 {
     public static async Task<int> InsertRoomAsync(
-        string connectionString, string location, int capacity, decimal? pricePerHourEur = null, bool isActive = true)
+        string connectionString, string? location, int capacity, decimal? pricePerHourEur = null, bool isActive = true)
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
@@ -18,7 +18,7 @@ public static class TestRooms
             """, connection);
         command.Parameters.AddWithValue("name", $"Test room {Guid.NewGuid():N}");
         command.Parameters.AddWithValue("capacity", capacity);
-        command.Parameters.AddWithValue("location", location);
+        command.Parameters.AddWithValue("location", (object?)location ?? DBNull.Value);
         command.Parameters.AddWithValue("active", isActive);
         command.Parameters.AddWithValue("price", (object?)pricePerHourEur ?? DBNull.Value);
         return (int)(await command.ExecuteScalarAsync())!;

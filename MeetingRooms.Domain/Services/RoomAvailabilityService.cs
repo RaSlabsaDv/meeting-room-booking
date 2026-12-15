@@ -19,16 +19,23 @@ public sealed class RoomAvailabilityService(
 {
     public static readonly TimeSpan MaxSearchRange = TimeSpan.FromDays(30);
 
+    // Searches start no earlier than this and end at most MaxYearsAhead after now. Besides keeping searches
+    // meaningful, the bounds keep every computed time far from DateTimeOffset's limits.
+    public static readonly DateTimeOffset EarliestFrom = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    public const int MaxYearsAhead = 1;
+
+    public static DateTimeOffset LatestTo(DateTimeOffset nowUtc) => nowUtc.AddYears(MaxYearsAhead);
+
     // A safety cap on the response size until results are paged.
     public const int MaxResults = 200;
 
     public async Task<AvailabilityResult> SearchAsync(AvailabilitySearch search, CancellationToken ct = default)
     {
-        Validate(search);
+        var now = timeProvider.GetUtcNow();
+        Validate(search, now);
 
         var from = search.From.ToUniversalTime();
         var to = search.To.ToUniversalTime();
-        var now = timeProvider.GetUtcNow();
         var location = string.IsNullOrWhiteSpace(search.Location) ? null : search.Location.Trim();
 
         var priced = new List<(RoomCandidate Room, decimal Cost)>();
@@ -73,8 +80,14 @@ public sealed class RoomAvailabilityService(
     }
 
     // The API validates the same rules first; these keep the service safe on its own.
-    private static void Validate(AvailabilitySearch search)
+    private static void Validate(AvailabilitySearch search, DateTimeOffset now)
     {
+        if (search.From < EarliestFrom)
+            throw new DomainValidationException($"The search must not start before {EarliestFrom:yyyy-MM-dd}.");
+
+        if (search.To > LatestTo(now))
+            throw new DomainValidationException($"The search must end within {MaxYearsAhead} year from now.");
+
         if (search.To <= search.From)
             throw new DomainValidationException("The search range must end after it starts.");
 

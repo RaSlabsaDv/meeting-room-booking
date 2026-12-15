@@ -7,17 +7,29 @@ namespace MeetingRooms.Api.Validators;
 
 public sealed class AvailabilityQueryValidator : AbstractValidator<AvailabilityQuery>
 {
+    private const int MaxLocationLength = 200;
+
     private const string InstantMessage =
         "'{PropertyName}' must be an ISO 8601 date and time with 'Z' or an explicit offset, for example 2031-03-10T09:00:00Z.";
 
-    public AvailabilityQueryValidator()
+    public AvailabilityQueryValidator(TimeProvider timeProvider)
     {
         var step = (int)FreeSlotFinder.Step.TotalMinutes;
         var maxDuration = (int)FreeSlotFinder.MaxDuration.TotalMinutes;
         var maxRange = RoomAvailabilityService.MaxSearchRange;
 
-        RuleFor(x => x.From).Must(v => IsoInstant.TryParse(v, out _)).WithMessage(InstantMessage);
-        RuleFor(x => x.To).Must(v => IsoInstant.TryParse(v, out _)).WithMessage(InstantMessage);
+        RuleFor(x => x.From)
+            .Cascade(CascadeMode.Stop)
+            .Must(v => IsoInstant.TryParse(v, out _)).WithMessage(InstantMessage)
+            .Must(v => IsoInstant.Parse(v!) >= RoomAvailabilityService.EarliestFrom)
+            .WithMessage($"'From' must not be before {RoomAvailabilityService.EarliestFrom:yyyy-MM-dd'T'HH:mm:ss'Z'}.");
+
+        // Read per request, from the same clock the search uses.
+        RuleFor(x => x.To)
+            .Cascade(CascadeMode.Stop)
+            .Must(v => IsoInstant.TryParse(v, out _)).WithMessage(InstantMessage)
+            .Must(v => IsoInstant.Parse(v!) <= RoomAvailabilityService.LatestTo(timeProvider.GetUtcNow()))
+            .WithMessage($"'To' must not be more than {RoomAvailabilityService.MaxYearsAhead} year from now.");
 
         When(x => Range(x) is not null, () =>
         {
@@ -43,7 +55,10 @@ public sealed class AvailabilityQueryValidator : AbstractValidator<AvailabilityQ
             .NotNull()
             .GreaterThanOrEqualTo(1);
 
-        RuleFor(x => x.Location).MaximumLength(200);
+        // Counted as searched: surrounding spaces are ignored. A blank location means any location.
+        RuleFor(x => x.Location)
+            .Must(l => l is null || l.Trim().Length <= MaxLocationLength)
+            .WithMessage($"'Location' must not be longer than {MaxLocationLength} characters.");
 
         RuleFor(x => x.MaxBudgetEur)
             .GreaterThanOrEqualTo(0)

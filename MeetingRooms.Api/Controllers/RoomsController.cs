@@ -43,8 +43,11 @@ public sealed class RoomsController(
         "Returns every active room with enough seats, in the given location and within the budget, and every start time " +
         "on the quarter hour at which the meeting fits between existing bookings, ordered by start and then room " +
         "(at most 200). 'from' and 'to' are ISO 8601 with 'Z' or an offset ('+' encoded as %2B); the range is at most " +
-        "30 days and past times are skipped. Results are advisory: they are read without locks, so booking a " +
-        "suggested slot can still return 409 if someone else took it meanwhile.")]
+        "30 days, starts no earlier than 2000-01-01 and ends at most 1 year from now, and past times are skipped. " +
+        "The location matches ignoring case and surrounding spaces; a blank location means any location. " +
+        "Search shows that a slot is taken, also when it is held by a booking still waiting for payment, but never " +
+        "by whom. Results are advisory: they are read without locks, so booking a suggested slot can still return " +
+        "409 if someone else took it meanwhile.")]
     [ProducesResponseType<AvailabilityResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
