@@ -103,6 +103,24 @@ public sealed class PaymentsApiTests(MeetingRoomsApiFactory factory) : IClassFix
     }
 
     [Fact]
+    public async Task SuccessWebhook_AfterFailure_Returns200_AndRequiresRefund()
+    {
+        var booking = await CreatePaidBookingAsync(_owner, new DateOnly(2030, 5, 13));
+        var payment = await StartPaymentAsync(_owner, booking.Id);
+        (await SendWebhookAsync(_provider, payment.ProviderPaymentId, "failed", transactionId: "tx_failed"))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Some providers let a failed payment succeed later, for example with another card: the money is taken.
+        var response = await SendWebhookAsync(_provider, payment.ProviderPaymentId, "succeeded", transactionId: "tx_paid");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await GetBookingAsync(_owner, booking.Id)).Status.Should().Be("PaymentFailed");
+        var refund = (await GetPaymentsAsync(booking.Id)).Single();
+        refund.Status.Should().Be(PaymentStatus.RefundRequired);
+        refund.ProviderTransactionId.Should().Be("tx_paid");
+    }
+
+    [Fact]
     public async Task Webhook_WithInvalidSignature_Returns400_AndChangesNothing()
     {
         var booking = await CreatePaidBookingAsync(_owner, new DateOnly(2030, 5, 5));

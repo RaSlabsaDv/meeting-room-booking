@@ -10,7 +10,7 @@ using Npgsql;
 
 namespace MeetingRooms.IntegrationTests;
 
-// RB-01: booking creation stays consistent under concurrent requests.
+// Booking creation stays consistent under concurrent requests.
 // Room1 is free, Room2 and Room3 are paid (see RoomSeed). Each test uses its own date in 2031.
 public sealed class ConcurrentBookingsApiTests(MeetingRoomsApiFactory factory) : IClassFixture<MeetingRoomsApiFactory>, IAsyncLifetime
 {

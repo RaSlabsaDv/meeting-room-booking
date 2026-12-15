@@ -10,7 +10,8 @@ public sealed class SharedDatabaseCollection : ICollectionFixture<SharedDatabase
 }
 
 // One database and two API hosts on it, standing in for two deployed instances: each host has its own DI container,
-// TimeProvider and, through a distinct Application Name, its own Npgsql connection pool.
+// TimeProvider and, through a distinct Application Name, its own Npgsql connection pool. Both run in the test
+// process, so they still share static state; scripts/concurrency-test.sh checks two real processes.
 public sealed class SharedDatabaseFixture : IAsyncLifetime
 {
     private readonly PostgreSqlContainer _postgres = ApiFactoryBase.CreateDatabaseContainer();

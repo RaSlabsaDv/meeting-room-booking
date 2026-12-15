@@ -7,15 +7,21 @@ using MeetingRooms.Domain.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Xunit.Abstractions;
 
 namespace MeetingRooms.IntegrationTests;
 
-// RB-01 phase B: cancellation, payment start and payment notifications serialize on the room lock.
+// Cancellation, payment start and payment notifications serialize on the room lock.
 // Uses Room2 (paid, 20.00 EUR per hour) and the Mock provider. Each test uses its own date in 2032.
 // Webhooks are sent without a JWT, as a real provider would send them.
-public sealed class ConcurrentPaymentsApiTests(MeetingRoomsApiFactory factory) : IClassFixture<MeetingRoomsApiFactory>, IAsyncLifetime
+public sealed class ConcurrentPaymentsApiTests(MeetingRoomsApiFactory factory, ITestOutputHelper output)
+    : IClassFixture<MeetingRoomsApiFactory>, IAsyncLifetime
 {
     private const int PaidRoomId = 2;
+
+    // Bounds every wait while a request is blocked on the room lock: at most two of them (4 s) pass before the lock
+    // is released, inside lock_timeout (5 s), so a blocked request is never answered 503 first.
+    private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(2);
 
     private HttpClient _owner = null!;
     private HttpClient _otherUser = null!;
@@ -114,9 +120,11 @@ public sealed class ConcurrentPaymentsApiTests(MeetingRoomsApiFactory factory) :
         foreach (var (booking, payment) in pairs)
         {
             var state = await StateAsync(booking.Id, payment.PaymentId);
+            // Success first: confirmed, and the failure is a duplicate. Failure first: the success that follows means
+            // money was taken for a failed booking, so it needs a refund. Never a confirmed booking without its payment.
             state.Should().BeOneOf(
                 (BookingStatus.Confirmed, PaymentStatus.Succeeded),
-                (BookingStatus.PaymentFailed, PaymentStatus.Failed));
+                (BookingStatus.PaymentFailed, PaymentStatus.RefundRequired));
         }
     }
 
@@ -148,6 +156,46 @@ public sealed class ConcurrentPaymentsApiTests(MeetingRoomsApiFactory factory) :
         {
             (await factory.GetBookingAsync(booking.Id)).Status.Should().Be(BookingStatus.Cancelled);
             (await factory.GetPaymentsAsync(booking.Id)).Where(p => p.Status != PaymentStatus.Cancelled).Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task StartPaymentThenCancel_UnderRoomLock_CancelsTheOpenPayment()
+    {
+        var booking = await CreatePaidBookingAsync(_owner, Slot(new DateOnly(2032, 1, 17), 0));
+
+        await using var roomLock = await RoomLockHolder.LockAsync(factory.ConnectionString, PaidRoomId);
+
+        // Both requests pass their checks before the lock and then queue on it: start-payment first, then cancel.
+        var start = _owner.PostAsync($"/api/bookings/{booking.Id}/payments", content: null);
+        await roomLock.WaitUntilWaitingAsync(sessions: 1, StepTimeout);
+        var cancel = _owner.PostAsync($"/api/bookings/{booking.Id}/cancel", content: null);
+        await roomLock.WaitUntilWaitingAsync(sessions: 2, StepTimeout);
+
+        start.IsCompleted.Should().BeFalse();
+        cancel.IsCompleted.Should().BeFalse();
+
+        await roomLock.ReleaseAsync();
+
+        using var startResponse = await start.WaitAsync(StepTimeout);
+        using var cancelResponse = await cancel.WaitAsync(StepTimeout);
+
+        cancelResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await factory.GetBookingAsync(booking.Id)).Status.Should().Be(BookingStatus.Cancelled);
+        var payments = await factory.GetPaymentsAsync(booking.Id);
+
+        // PostgreSQL serves waiters for one row in arrival order in practice, but does not document it as a
+        // guarantee, so both orders are accepted. Either way no Pending payment is left for the cancelled booking.
+        if (startResponse.StatusCode == HttpStatusCode.Created)
+        {
+            output.WriteLine("Order: start-payment, then cancel.");
+            payments.Should().ContainSingle().Which.Status.Should().Be(PaymentStatus.Cancelled);
+        }
+        else
+        {
+            output.WriteLine("Order: cancel, then start-payment.");
+            startResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            payments.Should().BeEmpty();
         }
     }
 

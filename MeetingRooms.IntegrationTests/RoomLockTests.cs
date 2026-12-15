@@ -8,11 +8,13 @@ namespace MeetingRooms.IntegrationTests;
 
 // The room lock is per room and is taken only by requests allowed to change the room's schedule.
 // Each test inserts its own free rooms, so it never contends with seeded rooms or other tests.
-// Waits are bounded below lock_timeout (5 s): a request stuck on a lock would fail the wait before it got a 503.
+// Each wait is bounded by StepTimeout. A request is kept blocked on a room lock for at most two of them (until it is
+// seen waiting, then one more request), 4 s in all, well inside lock_timeout (5 s): the blocked request is never
+// answered 503 before the test releases the lock, and a request stuck on a lock fails its wait instead.
 [Collection(SharedDatabaseCollection.Name)]
 public sealed class RoomLockTests(SharedDatabaseFixture db) : IAsyncLifetime
 {
-    private static readonly TimeSpan ShortTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(2);
 
     private HttpClient _owner = null!;
     private HttpClient _otherUser = null!;
@@ -36,16 +38,16 @@ public sealed class RoomLockTests(SharedDatabaseFixture db) : IAsyncLifetime
 
         // A request for room A is inside the API, waiting for room A's lock while holding whatever it took before.
         var inRoomA = _owner.PostAsJsonAsync("/api/bookings", Request(roomA, date));
-        await lockOnA.WaitUntilBlockingAsync(ShortTimeout);
+        await lockOnA.WaitUntilBlockingAsync(StepTimeout);
 
         // So a request for room B can only complete if nothing it needs is shared with room A.
-        var inRoomB = await _owner.PostAsJsonAsync("/api/bookings", Request(roomB, date)).WaitAsync(ShortTimeout);
+        var inRoomB = await _owner.PostAsJsonAsync("/api/bookings", Request(roomB, date)).WaitAsync(StepTimeout);
         inRoomB.StatusCode.Should().Be(HttpStatusCode.Created);
         inRoomA.IsCompleted.Should().BeFalse();
 
         await lockOnA.ReleaseAsync();
 
-        (await inRoomA.WaitAsync(ShortTimeout)).StatusCode.Should().Be(HttpStatusCode.Created);
+        (await inRoomA.WaitAsync(StepTimeout)).StatusCode.Should().Be(HttpStatusCode.Created);
     }
 
     [Fact]
@@ -56,17 +58,17 @@ public sealed class RoomLockTests(SharedDatabaseFixture db) : IAsyncLifetime
 
         await using var lockOnRoom = await RoomLockHolder.LockAsync(db.ConnectionString, room);
 
-        var byOtherUser = await _otherUser.PostAsync($"/api/bookings/{booking.Id}/cancel", content: null).WaitAsync(ShortTimeout);
+        var byOtherUser = await _otherUser.PostAsync($"/api/bookings/{booking.Id}/cancel", content: null).WaitAsync(StepTimeout);
         byOtherUser.StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         // The lock was really held: the owner's cancellation waits for it.
         var byOwner = _owner.PostAsync($"/api/bookings/{booking.Id}/cancel", content: null);
-        await lockOnRoom.WaitUntilBlockingAsync(ShortTimeout);
+        await lockOnRoom.WaitUntilBlockingAsync(StepTimeout);
         byOwner.IsCompleted.Should().BeFalse();
 
         await lockOnRoom.ReleaseAsync();
 
-        (await byOwner.WaitAsync(ShortTimeout)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await byOwner.WaitAsync(StepTimeout)).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
     private static CreateBookingRequest Request(int roomId, DateOnly date) =>

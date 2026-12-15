@@ -55,6 +55,31 @@ public sealed class RoomLockHolder : IAsyncDisposable
         }
     }
 
+    // Returns once at least `sessions` sessions of this database wait for a lock. Unlike WaitUntilBlockingAsync it
+    // also counts a session queued behind another waiter for the same row, which PostgreSQL may report as blocked
+    // by that waiter rather than by this holder.
+    public async Task WaitUntilWaitingAsync(int sessions, TimeSpan timeout)
+    {
+        await using var probe = new NpgsqlConnection(_connectionString);
+        await probe.OpenAsync();
+
+        var deadline = DateTime.UtcNow + timeout;
+        while (true)
+        {
+            await using var command = new NpgsqlCommand(
+                """
+                SELECT count(*)::int FROM pg_stat_activity
+                WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0
+                """, probe);
+
+            if ((int)(await command.ExecuteScalarAsync())! >= sessions)
+                return;
+
+            DateTime.UtcNow.Should().BeBefore(deadline, $"{sessions} request(s) should be waiting for the room lock by now");
+            await Task.Delay(20);
+        }
+    }
+
     public Task ReleaseAsync() => _transaction.RollbackAsync();
 
     public async ValueTask DisposeAsync()

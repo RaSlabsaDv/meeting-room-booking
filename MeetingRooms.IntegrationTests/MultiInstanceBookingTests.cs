@@ -5,7 +5,10 @@ using MeetingRooms.Api.Contracts;
 
 namespace MeetingRooms.IntegrationTests;
 
-// RB-01 with two API instances on one database: the guarantee comes from PostgreSQL, not from process memory.
+// Two API instances on one database: the guarantee comes from PostgreSQL, not from process memory.
+// Both instances run in this test process, each with its own DI container and connection pool, so state shared
+// through statics would not be caught here. scripts/concurrency-test.sh against two real processes is the
+// cross-process check.
 // Room1 is free. Each test uses its own date in 2033.
 [Collection(SharedDatabaseCollection.Name)]
 public sealed class MultiInstanceBookingTests(SharedDatabaseFixture db) : IAsyncLifetime
