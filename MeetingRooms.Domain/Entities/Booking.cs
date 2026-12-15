@@ -127,7 +127,9 @@ public sealed class Booking
         Status = to;
     }
 
-    // Partial hours are charged pro rata and rounded to cents.
-    private static decimal CalculatePrice(decimal pricePerHour, TimeSpan duration) =>
-        Math.Round(pricePerHour * duration.Ticks / TimeSpan.TicksPerHour, 2, MidpointRounding.AwayFromZero);
+    // The price of a booking of the given length in a paid room. Partial hours are charged pro rata and the result
+    // is rounded to cents, midpoints away from zero. Public so that quotes (such as availability search) always
+    // match what a booking is actually charged.
+    public static decimal CalculatePrice(decimal pricePerHourEur, TimeSpan duration) =>
+        Math.Round(pricePerHourEur * duration.Ticks / TimeSpan.TicksPerHour, 2, MidpointRounding.AwayFromZero);
 }
