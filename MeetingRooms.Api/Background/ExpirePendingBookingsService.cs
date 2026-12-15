@@ -14,6 +14,9 @@ public sealed class ExpirePendingBookingsService(
     IOptions<BookingOptions> options,
     ILogger<ExpirePendingBookingsService> logger) : BackgroundService
 {
+    // Bookings expired per statement.
+    private const int BatchSize = 500;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!options.Value.ExpirationJobEnabled)
@@ -47,12 +50,25 @@ public sealed class ExpirePendingBookingsService(
             await using var scope = scopeFactory.CreateAsyncScope();
             var bookings = scope.ServiceProvider.GetRequiredService<IBookingRepository>();
 
-            var result = await bookings.ExpireOverduePendingAsync(timeProvider.GetUtcNow(), ct);
+            // One deadline for the whole run, so bookings that fall due meanwhile wait for the next run.
+            var now = timeProvider.GetUtcNow();
+            int expired = 0, cancelled = 0;
 
-            if (result.ExpiredBookings > 0)
+            // Each batch is its own statement and commits on its own, releasing its row locks before the next one.
+            // A full batch means there may be more; a short one means the backlog is done (or the rest is locked).
+            ExpirationResult batch;
+            do
+            {
+                batch = await bookings.ExpireOverduePendingAsync(now, BatchSize, ct);
+                expired += batch.ExpiredBookings;
+                cancelled += batch.CancelledPayments;
+            }
+            while (batch.ExpiredBookings == BatchSize);
+
+            if (expired > 0)
                 logger.LogInformation(
                     "Expired {ExpiredBookings} overdue bookings and cancelled {CancelledPayments} of their open payments.",
-                    result.ExpiredBookings, result.CancelledPayments);
+                    expired, cancelled);
             else
                 logger.LogDebug("No overdue bookings to expire.");
         }

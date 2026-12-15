@@ -41,47 +41,52 @@ public sealed class PaymentService(
 
         Payment? result = null;
 
-        await unitOfWork.ExecuteInTransactionAsync(async txCt =>
+        try
         {
-            _ = await roomLock.AcquireAsync(booking.RoomId, txCt)
-                ?? throw new NotFoundException(nameof(Room), booking.RoomId);
-
-            var locked = await bookings.GetForUpdateAsync(bookingId, txCt)
-                ?? throw new NotFoundException(nameof(Booking), bookingId);
-
-            var now = timeProvider.GetUtcNow();
-
-            // The booking may have been cancelled, expired or paid for while the provider was called.
-            try
+            await unitOfWork.ExecuteInTransactionAsync(async txCt =>
             {
+                _ = await roomLock.AcquireAsync(booking.RoomId, txCt)
+                    ?? throw new NotFoundException(nameof(Room), booking.RoomId);
+
+                var locked = await bookings.GetForUpdateAsync(bookingId, txCt)
+                    ?? throw new NotFoundException(nameof(Booking), bookingId);
+
+                var now = timeProvider.GetUtcNow();
+
+                // The booking may have been cancelled, expired or paid for while the provider was called.
                 EnsurePayable(locked, now);
-            }
-            catch (Exception ex) when (ex is InvalidBookingStateException or PaymentWindowExpiredException)
-            {
-                LogOrphanedProviderPayment(provider.Name, created.ProviderPaymentId, bookingId, ex.Message);
-                throw;
-            }
 
-            // A concurrent start that got the lock first already saved a Pending payment.
-            var existing = await payments.GetPendingForBookingAsync(bookingId, txCt);
-            if (existing is not null)
-            {
-                LogOrphanedProviderPayment(provider.Name, created.ProviderPaymentId, bookingId, "another payment was started first");
-                result = existing;
-                return;
-            }
+                // A concurrent start that got the lock first already saved a Pending payment.
+                var existing = await payments.GetPendingForBookingAsync(bookingId, txCt);
+                if (existing is not null)
+                {
+                    result = existing;
+                    return;
+                }
 
-            var payment = Payment.Create(
-                locked.Id, provider.Name, created.ProviderPaymentId, created.CheckoutUrl, amountEur, now);
+                var payment = Payment.Create(
+                    locked.Id, provider.Name, created.ProviderPaymentId, created.CheckoutUrl, amountEur, now);
 
-            // Kept as a safety net: every insert of a Pending payment holds the room lock, so this should not conflict.
-            result = await payments.TryAddPendingAsync(payment, txCt)
-                ? payment
-                : await payments.GetPendingForBookingAsync(bookingId, txCt)
-                  ?? throw new InvalidOperationException($"Pending payment for booking {bookingId} was not found after a conflict.");
-        }, ct);
+                // Kept as a safety net: every insert of a Pending payment holds the room lock, so this should not conflict.
+                result = await payments.TryAddPendingAsync(payment, txCt)
+                    ? payment
+                    : await payments.GetPendingForBookingAsync(bookingId, txCt)
+                      ?? throw new InvalidOperationException($"Pending payment for booking {bookingId} was not found after a conflict.");
+            }, ct);
+        }
+        catch (Exception ex)
+        {
+            // Whatever failed (a state check, the 503 lock timeout, a database error), the payment created at the
+            // provider was not saved.
+            LogOrphanedProviderPayment(provider.Name, created.ProviderPaymentId, bookingId, ex.Message);
+            throw;
+        }
 
-        return result!;
+        // Another start saved its payment first, so the one created by this call was not saved.
+        if (result!.ProviderPaymentId != created.ProviderPaymentId)
+            LogOrphanedProviderPayment(provider.Name, created.ProviderPaymentId, bookingId, "another payment was started first");
+
+        return result;
     }
 
     public async Task<Payment> GetByProviderPaymentIdAsync(
@@ -170,12 +175,15 @@ public sealed class PaymentService(
                     booking.FailPayment();
                 break;
 
-            // The booking was cancelled while its checkout was open, and the user paid anyway.
-            case (PaymentStatus.Cancelled, PaymentNotificationOutcome.Succeeded):
+            // Money was taken although the payment can no longer confirm its booking: the booking was cancelled or
+            // expired while checkout was open, or the provider reported a failure first and a success afterwards.
+            case (PaymentStatus.Cancelled or PaymentStatus.Failed, PaymentNotificationOutcome.Succeeded):
+                var previousStatus = payment.Status;
                 payment.RequireRefund(notification.ProviderTransactionId, now);
                 logger.LogWarning(
-                    "Payment {PaymentId} succeeded after booking {BookingId} was cancelled. Refund required.",
-                    payment.Id, booking.Id);
+                    "Payment {PaymentId} succeeded although it was {PaymentStatus}; booking {BookingId} is {BookingStatus}. "
+                    + "Refund required.",
+                    payment.Id, previousStatus, booking.Id, booking.Status);
                 break;
 
             case (_, PaymentNotificationOutcome.Succeeded or PaymentNotificationOutcome.Failed):

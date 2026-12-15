@@ -13,12 +13,17 @@ namespace MeetingRooms.Persistence.Migrations
             migrationBuilder.AlterDatabase()
                 .Annotation("Npgsql:PostgresExtension:btree_gist", ",,");
 
-            // Before RB-01, expiry was evaluated only at read time, so overdue PendingPayment rows may overlap newer
-            // bookings. Store their expiry first; overlaps that remain after this are real double bookings and make
-            // the constraint below fail, which must then be resolved by hand.
+            // Until now expiry was evaluated only at read time, so overdue PendingPayment rows may overlap newer
+            // bookings. Store their expiry first, and cancel their open payments in the same statement, as runtime
+            // expiration does. Overlaps that remain after this are real double bookings and make the constraint
+            // below fail, which must then be resolved by hand.
             migrationBuilder.Sql("""
-                UPDATE bookings SET "Status" = 'Expired'
-                WHERE "Status" = 'PendingPayment' AND "PaymentExpiresAt" <= now();
+                WITH expired AS (
+                    UPDATE bookings SET "Status" = 'Expired'
+                    WHERE "Status" = 'PendingPayment' AND "PaymentExpiresAt" <= now()
+                    RETURNING "Id")
+                UPDATE payments SET "Status" = 'Cancelled', "CompletedAt" = now()
+                WHERE "Status" = 'Pending' AND "BookingId" IN (SELECT "Id" FROM expired);
                 """);
 
             // A safety net under the room lock: at most one Confirmed or PendingPayment booking per room and instant.

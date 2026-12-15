@@ -26,7 +26,10 @@ builder.Services.AddJwtAuthentication(builder.Configuration);
 builder.Services.AddOptions<BookingOptions>()
     .BindConfiguration(BookingOptions.SectionName)
     .Validate(o => o.PaymentWindow > TimeSpan.Zero, $"'{BookingOptions.SectionName}:PaymentWindow' must be positive.")
-    .Validate(o => o.ExpirationJobInterval > TimeSpan.Zero, $"'{BookingOptions.SectionName}:ExpirationJobInterval' must be positive.")
+    .Validate(
+        o => o.ExpirationJobInterval >= BookingOptions.MinExpirationJobInterval
+             && o.ExpirationJobInterval <= BookingOptions.MaxExpirationJobInterval,
+        $"'{BookingOptions.SectionName}:ExpirationJobInterval' must be between 1 ms and 49 days.")
     .ValidateOnStart();
 
 builder.Services.AddHostedService<ExpirePendingBookingsService>();

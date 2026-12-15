@@ -59,9 +59,12 @@ public sealed class Payment
         Complete(PaymentStatus.Failed, providerTransactionId, nowUtc, PaymentStatus.Pending);
 
     // The provider took the money, but the booking can no longer be confirmed: the payment window expired,
-    // the slot was taken, or the booking was cancelled while this payment was still open.
+    // the slot was taken, the booking was cancelled while this payment was still open, or the provider reported
+    // a failure first and a success afterwards.
     public void RequireRefund(string? providerTransactionId, DateTimeOffset nowUtc) =>
-        Complete(PaymentStatus.RefundRequired, providerTransactionId, nowUtc, PaymentStatus.Pending, PaymentStatus.Cancelled);
+        Complete(
+            PaymentStatus.RefundRequired, providerTransactionId, nowUtc,
+            PaymentStatus.Pending, PaymentStatus.Cancelled, PaymentStatus.Failed);
 
     // The booking was cancelled while this payment was still open at the provider.
     public void Cancel(DateTimeOffset nowUtc) =>

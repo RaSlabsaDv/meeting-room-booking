@@ -71,7 +71,8 @@ public sealed class BookingRepository(AppDbContext db) : IBookingRepository
         return rows.Single().ToResult();
     }
 
-    public async Task<ExpirationResult> ExpireOverduePendingAsync(DateTimeOffset nowUtc, CancellationToken ct = default)
+    public async Task<ExpirationResult> ExpireOverduePendingAsync(
+        DateTimeOffset nowUtc, int batchSize, CancellationToken ct = default)
     {
         // SKIP LOCKED: the job never waits for a booking row. Waiting would risk a deadlock with an expiration under a
         // room lock that locks the same rows in another order, and the victim could be a user's request. Rows locked
@@ -81,6 +82,7 @@ public sealed class BookingRepository(AppDbContext db) : IBookingRepository
                 SELECT "Id" FROM bookings
                 WHERE "Status" = {PendingPayment} AND "PaymentExpiresAt" <= {nowUtc}
                 ORDER BY "Id"
+                LIMIT {batchSize}
                 FOR NO KEY UPDATE SKIP LOCKED),
             expired AS (
                 UPDATE bookings b SET "Status" = {Expired}

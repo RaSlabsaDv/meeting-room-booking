@@ -12,5 +12,9 @@ public sealed class BookingOptions
     // reads such as reports, and cancels the open payments of those bookings.
     public bool ExpirationJobEnabled { get; init; } = true;
 
+    // PeriodicTimer accepts 1 ms up to about 49.7 days.
+    public static readonly TimeSpan MinExpirationJobInterval = TimeSpan.FromMilliseconds(1);
+    public static readonly TimeSpan MaxExpirationJobInterval = TimeSpan.FromDays(49);
+
     public TimeSpan ExpirationJobInterval { get; init; } = TimeSpan.FromMinutes(1);
 }

@@ -21,9 +21,10 @@ public interface IBookingRepository
     Task<ExpirationResult> ExpireOverlappingPendingAsync(
         int roomId, DateTimeOffset start, DateTimeOffset end, DateTimeOffset nowUtc, CancellationToken ct = default);
 
-    // The same for every room, without a room lock, for the background job. Bookings another transaction holds
-    // locked are skipped rather than waited for, and expired by a later run; correctness never depends on this run.
-    Task<ExpirationResult> ExpireOverduePendingAsync(DateTimeOffset nowUtc, CancellationToken ct = default);
+    // The same for every room, without a room lock, for the background job: at most batchSize bookings per call,
+    // so no statement holds many row locks. Bookings another transaction holds locked are skipped rather than
+    // waited for, and expired by a later call; correctness never depends on this one.
+    Task<ExpirationResult> ExpireOverduePendingAsync(DateTimeOffset nowUtc, int batchSize, CancellationToken ct = default);
 
     Task<IReadOnlyList<Booking>> GetConfirmedForRoomInRangeAsync(int roomId, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default);
 
