@@ -12,14 +12,22 @@ public sealed class FakeExchangeRateProvider(decimal rate = 1m) : IExchangeRateP
     private int _calls;
 
     public Exception? Error { get; init; }
+
+    // Simulates network latency, widening the window between the unlocked overlap check and the insert.
+    public TimeSpan Delay { get; init; }
+
     public int Calls => _calls;
 
-    public Task<ExchangeRate> GetRateAsync(string fromCurrency, string toCurrency, CancellationToken ct = default)
+    public async Task<ExchangeRate> GetRateAsync(string fromCurrency, string toCurrency, CancellationToken ct = default)
     {
         Interlocked.Increment(ref _calls);
 
-        return Error is null
-            ? Task.FromResult(new ExchangeRate(fromCurrency, toCurrency, rate, RateDate, SourceName))
-            : Task.FromException<ExchangeRate>(Error);
+        if (Delay > TimeSpan.Zero)
+            await Task.Delay(Delay, ct);
+
+        if (Error is not null)
+            throw Error;
+
+        return new ExchangeRate(fromCurrency, toCurrency, rate, RateDate, SourceName);
     }
 }

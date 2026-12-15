@@ -7,7 +7,9 @@ namespace MeetingRooms.IntegrationTests;
 
 public sealed class MeetingRoomsApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
+    // Concurrency tests open up to Npgsql's default pool size (100) per host, above PostgreSQL's default max_connections.
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:17-alpine")
+        .WithCommand("-c", "max_connections=300")
         .Build();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
