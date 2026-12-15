@@ -40,8 +40,8 @@ public sealed class ConcurrentBookingsApiTests(MeetingRoomsApiFactory factory) :
         var statuses = await SendConcurrentlyAsync(_client, requests);
 
         ShouldHaveExactlyOneWinner(statuses);
-        (await CountActiveOverlapsAsync(FreeRoomId, date)).Should().Be(0);
-        (await CountActiveAsync(FreeRoomId, date)).Should().Be(1);
+        (await factory.CountActiveOverlapsAsync(FreeRoomId, date)).Should().Be(0);
+        (await factory.CountActiveAsync(FreeRoomId, date)).Should().Be(1);
     }
 
     [Fact]
@@ -52,8 +52,8 @@ public sealed class ConcurrentBookingsApiTests(MeetingRoomsApiFactory factory) :
         var statuses = await SendConcurrentlyAsync(_client, StaggeredRequests(FreeRoomId, date));
 
         ShouldHaveExactlyOneWinner(statuses);
-        (await CountActiveOverlapsAsync(FreeRoomId, date)).Should().Be(0);
-        (await CountActiveAsync(FreeRoomId, date)).Should().Be(1);
+        (await factory.CountActiveOverlapsAsync(FreeRoomId, date)).Should().Be(0);
+        (await factory.CountActiveAsync(FreeRoomId, date)).Should().Be(1);
     }
 
     [Fact]
@@ -68,8 +68,8 @@ public sealed class ConcurrentBookingsApiTests(MeetingRoomsApiFactory factory) :
         var statuses = await SendConcurrentlyAsync(client, requests);
 
         ShouldHaveExactlyOneWinner(statuses);
-        (await CountActiveOverlapsAsync(PaidRoomId, date)).Should().Be(0);
-        (await CountActiveAsync(PaidRoomId, date)).Should().Be(1);
+        (await factory.CountActiveOverlapsAsync(PaidRoomId, date)).Should().Be(0);
+        (await factory.CountActiveAsync(PaidRoomId, date)).Should().Be(1);
     }
 
     [Fact]
@@ -81,8 +81,8 @@ public sealed class ConcurrentBookingsApiTests(MeetingRoomsApiFactory factory) :
         var statuses = await SendConcurrentlyAsync(client, StaggeredRequests(PaidRoomId, date));
 
         ShouldHaveExactlyOneWinner(statuses);
-        (await CountActiveOverlapsAsync(PaidRoomId, date)).Should().Be(0);
-        (await CountActiveAsync(PaidRoomId, date)).Should().Be(1);
+        (await factory.CountActiveOverlapsAsync(PaidRoomId, date)).Should().Be(0);
+        (await factory.CountActiveAsync(PaidRoomId, date)).Should().Be(1);
     }
 
     [Fact]
@@ -130,7 +130,7 @@ public sealed class ConcurrentBookingsApiTests(MeetingRoomsApiFactory factory) :
 
         response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
         await transaction.RollbackAsync();
-        (await CountActiveAsync(FreeRoomId, date)).Should().Be(0);
+        (await factory.CountActiveAsync(FreeRoomId, date)).Should().Be(0);
     }
 
     [Fact]
@@ -198,42 +198,6 @@ public sealed class ConcurrentBookingsApiTests(MeetingRoomsApiFactory factory) :
     private static DateTimeOffset At(DateOnly date, int hour) =>
         new(date.ToDateTime(new TimeOnly(hour, 0)), TimeSpan.Zero);
 
-    // Pairs of bookings in the room on that day that hold the room at the same instant. Must always be 0.
-    private async Task<int> CountActiveOverlapsAsync(int roomId, DateOnly date)
-    {
-        var (dayStart, dayEnd) = Day(date);
-
-        using var scope = factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        return await db.Database.SqlQuery<int>($"""
-            SELECT count(*)::int AS "Value"
-            FROM bookings a
-            JOIN bookings b
-              ON a."RoomId" = b."RoomId"
-             AND a."Id" < b."Id"
-             AND tstzrange(a."Start", a."End", '[)') && tstzrange(b."Start", b."End", '[)')
-            WHERE a."RoomId" = {roomId}
-              AND a."Status" IN ('Confirmed', 'PendingPayment')
-              AND b."Status" IN ('Confirmed', 'PendingPayment')
-              AND a."Start" < {dayEnd} AND a."End" > {dayStart}
-            """).SingleAsync();
-    }
-
-    private async Task<int> CountActiveAsync(int roomId, DateOnly date)
-    {
-        var (dayStart, dayEnd) = Day(date);
-
-        using var scope = factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        return await db.Database.SqlQuery<int>($"""
-            SELECT count(*)::int AS "Value"
-            FROM bookings
-            WHERE "RoomId" = {roomId}
-              AND "Status" IN ('Confirmed', 'PendingPayment')
-              AND "Start" < {dayEnd} AND "End" > {dayStart}
-            """).SingleAsync();
-    }
-
     private async Task<string> GetStoredStatusAsync(int bookingId)
     {
         using var scope = factory.Services.CreateScope();
@@ -257,11 +221,5 @@ public sealed class ConcurrentBookingsApiTests(MeetingRoomsApiFactory factory) :
     {
         using var scope = factory.Services.CreateScope();
         return scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.GetConnectionString()!;
-    }
-
-    private static (DateTimeOffset Start, DateTimeOffset End) Day(DateOnly date)
-    {
-        var start = new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
-        return (start, start.AddDays(1));
     }
 }
