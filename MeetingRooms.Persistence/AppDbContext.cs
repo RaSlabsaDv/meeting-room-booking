@@ -12,7 +12,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<Payment> Payments => Set<Payment>();
 
     protected override void OnModelCreating(ModelBuilder b) =>
-        b.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly)
+        b.HasPostgresExtension("btree_gist")
+         .ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly)
          .SeedRooms()
          .SeedUsers();
 }

@@ -7,12 +7,22 @@ namespace MeetingRooms.Persistence.Configurations;
 
 public sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
 {
+    // Created by raw SQL in migration AddBookingNoOverlapConstraint (EF Core cannot model exclusion constraints):
+    // EXCLUDE USING gist ("RoomId" WITH =, tstzrange("Start", "End", '[)') WITH &&)
+    //   WHERE ("Status" IN ('Confirmed', 'PendingPayment'))
+    // Renaming either status value requires a migration that recreates the constraint.
+    public const string NoOverlapConstraintName = "ex_bookings_room_no_overlap";
+
     public void Configure(EntityTypeBuilder<Booking> builder)
     {
         builder.ToTable("bookings", t =>
             t.HasCheckConstraint("ck_bookings_end_after_start", "\"End\" > \"Start\""));
 
         builder.HasKey(b => b.Id);
+
+        // Optimistic concurrency on PostgreSQL's xmin system column: an UPDATE of a row someone else changed since it
+        // was read fails with DbUpdateConcurrencyException. A safeguard under the room and row locks.
+        builder.Property<uint>(ConcurrencyToken.PropertyName).IsRowVersion();
         builder.Property(b => b.Id).UseIdentityByDefaultColumn();
 
         builder.Property(b => b.Title)

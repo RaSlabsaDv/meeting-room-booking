@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
 namespace MeetingRooms.IntegrationTests;
@@ -18,6 +19,12 @@ public static class WebApplicationFactoryExtensions
         this WebApplicationFactory<Program> factory, FakeTimeProvider clock) =>
         factory.WithWebHostBuilder(b =>
             b.ConfigureTestServices(s => s.AddSingleton<TimeProvider>(clock)));
+
+    // A host on the same database that also writes its logs to the given provider.
+    public static WebApplicationFactory<Program> WithLogCapture(
+        this WebApplicationFactory<Program> factory, CapturingLoggerProvider logs) =>
+        factory.WithWebHostBuilder(b =>
+            b.ConfigureTestServices(s => s.AddSingleton<ILoggerProvider>(logs)));
 
     // A host on the same database whose exchange rates come from the given fake.
     public static WebApplicationFactory<Program> WithExchangeRates(

@@ -53,18 +53,37 @@ public sealed class Payment
     }
 
     public void Succeed(string? providerTransactionId, DateTimeOffset nowUtc) =>
-        Complete(PaymentStatus.Succeeded, providerTransactionId, nowUtc);
+        Complete(PaymentStatus.Succeeded, providerTransactionId, nowUtc, PaymentStatus.Pending);
 
     public void Fail(string? providerTransactionId, DateTimeOffset nowUtc) =>
-        Complete(PaymentStatus.Failed, providerTransactionId, nowUtc);
+        Complete(PaymentStatus.Failed, providerTransactionId, nowUtc, PaymentStatus.Pending);
 
-    // The provider took the money, but the booking can no longer be confirmed (e.g. the payment window expired).
+    // The provider took the money, but the booking can no longer be confirmed: the payment window expired,
+    // the slot was taken, the booking was cancelled while this payment was still open, or the provider reported
+    // a failure first and a success afterwards.
     public void RequireRefund(string? providerTransactionId, DateTimeOffset nowUtc) =>
-        Complete(PaymentStatus.RefundRequired, providerTransactionId, nowUtc);
+        Complete(
+            PaymentStatus.RefundRequired, providerTransactionId, nowUtc,
+            PaymentStatus.Pending, PaymentStatus.Cancelled, PaymentStatus.Failed);
 
-    private void Complete(PaymentStatus to, string? providerTransactionId, DateTimeOffset nowUtc)
+    // The booking was cancelled while this payment was still open at the provider.
+    public void Cancel(DateTimeOffset nowUtc) =>
+        Complete(PaymentStatus.Cancelled, null, nowUtc, PaymentStatus.Pending);
+
+    // The booking was cancelled after this payment had confirmed it. CompletedAt and the transaction id stay
+    // those of the original charge, which is what the refund is for.
+    public void RequireRefundForCancelledBooking()
     {
-        if (Status != PaymentStatus.Pending)
+        if (Status != PaymentStatus.Succeeded)
+            throw new InvalidPaymentStateException(Id, Status, PaymentStatus.RefundRequired);
+
+        Status = PaymentStatus.RefundRequired;
+    }
+
+    private void Complete(
+        PaymentStatus to, string? providerTransactionId, DateTimeOffset nowUtc, params PaymentStatus[] allowedFrom)
+    {
+        if (!allowedFrom.Contains(Status))
             throw new InvalidPaymentStateException(Id, Status, to);
 
         Status = to;
