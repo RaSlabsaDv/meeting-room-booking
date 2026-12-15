@@ -4,4 +4,5 @@
   <Project Path="MeetingRooms.Integrations/MeetingRooms.Integrations.csproj" />
   <Project Path="MeetingRooms.IntegrationTests/MeetingRooms.IntegrationTests.csproj" />
   <Project Path="MeetingRooms.Persistence/MeetingRooms.Persistence.csproj" />
+  <Project Path="MeetingRooms.UnitTests/MeetingRooms.UnitTests.csproj" />
 </Solution>
