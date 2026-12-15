@@ -22,6 +22,8 @@ public static class DependencyInjection
         services.AddScoped<IBookingRepository, BookingRepository>();
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped<IPaymentRepository, PaymentRepository>();
+        services.AddScoped<IRoomLock, RoomLock>();
+        services.AddScoped<IUnitOfWork, UnitOfWork>();
 
         return services;
     }

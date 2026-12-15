@@ -7,6 +7,12 @@ namespace MeetingRooms.Persistence.Configurations;
 
 public sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
 {
+    // Created by raw SQL in migration AddBookingNoOverlapConstraint (EF Core cannot model exclusion constraints):
+    // EXCLUDE USING gist ("RoomId" WITH =, tstzrange("Start", "End", '[)') WITH &&)
+    //   WHERE ("Status" IN ('Confirmed', 'PendingPayment'))
+    // Renaming either status value requires a migration that recreates the constraint.
+    public const string NoOverlapConstraintName = "ex_bookings_room_no_overlap";
+
     public void Configure(EntityTypeBuilder<Booking> builder)
     {
         builder.ToTable("bookings", t =>

@@ -25,6 +25,7 @@ public sealed class DomainExceptionHandler(
             InvalidBookingStateException => Problem(StatusCodes.Status409Conflict, "Invalid booking state", exception.Message),
             RoomUnavailableException => Problem(StatusCodes.Status409Conflict, "Room unavailable", exception.Message),
             ExchangeRateUnavailableException => Problem(StatusCodes.Status503ServiceUnavailable, "Exchange rate unavailable", exception.Message),
+            ServiceBusyException => Problem(StatusCodes.Status503ServiceUnavailable, "Service busy", exception.Message),
             _ => null
         };
 

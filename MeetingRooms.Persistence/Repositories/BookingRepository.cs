@@ -20,6 +20,18 @@ public sealed class BookingRepository(AppDbContext db) : IBookingRepository
             start < b.End,
             ct);
 
+    // Bypasses the change tracker: any Booking already tracked by this context keeps its old Status.
+    public Task<int> ExpireOverlappingPendingAsync(
+        int roomId, DateTimeOffset start, DateTimeOffset end, DateTimeOffset nowUtc, CancellationToken ct = default) =>
+        db.Bookings
+            .Where(b =>
+                b.RoomId == roomId &&
+                b.Status == BookingStatus.PendingPayment &&
+                b.PaymentExpiresAt <= nowUtc &&
+                b.Start < end &&
+                start < b.End)
+            .ExecuteUpdateAsync(s => s.SetProperty(b => b.Status, BookingStatus.Expired), ct);
+
     public async Task<IReadOnlyList<Booking>> GetConfirmedForRoomInRangeAsync(
         int roomId, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default) =>
         await db.Bookings
