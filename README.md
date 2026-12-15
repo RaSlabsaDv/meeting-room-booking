@@ -42,7 +42,7 @@ MeetingRooms.Api ─────────► MeetingRooms.Domain ◄───
 - Provider details stay in Integrations: HTTP calls, signature formats and the provider's error codes.
 
 **Authentication is an API-layer concern.** The domain sees only `ICurrentUser` (`UserId`, `IsAdmin`). `HttpCurrentUser` in the API reads it from the JWT claims. The project uses its own small `User` entity with `PasswordHasher<User>` (PBKDF2, from the ASP.NET Core shared framework) and issues JWTs itself, instead of using ASP.NET Core Identity. The reasons:
-- The task needs only login and two roles. Identity would add its own tables, `UserManager`/`SignInManager` and cookie defaults, and none of that is used.
+- The API needs only login and two roles. Identity would add its own tables, `UserManager`/`SignInManager` and cookie defaults, and none of that is used.
 - The `User` table stays under the same EF configuration and seeding as the rest of the model.
 - The domain does not depend on Identity types.
 
@@ -100,7 +100,7 @@ MeetingRooms.Api ─────────► MeetingRooms.Domain ◄───
 | `Jwt:SigningKey` | Development | dev-only key | HMAC-SHA256 key, at least 32 bytes. The app does not start without it. |
 | `Booking:PaymentWindow` | `appsettings.json` | `00:15:00` | Time to pay for a paid booking. Must be positive. |
 | `Booking:ExpirationJobEnabled` | `appsettings.json` | `true` | Turns the background expiration job on or off |
-| `Booking:ExpirationJobInterval` | `appsettings.json` | `00:01:00` | Time between expiration job runs. Must be positive. |
+| `Booking:ExpirationJobInterval` | `appsettings.json` | `00:01:00` | Time between expiration job runs. Must be between 1 ms and 49 days. |
 | `Payments:DefaultProvider` | `appsettings.json` | `Mock` | Payment provider used for new payments. The app does not start if it is missing or unknown. |
 | `Payments:Mock:CheckoutBaseUrl` | Development | `http://localhost:5069/mock-checkout` | Base of the mock checkout URL |
 | `Payments:Mock:Secret` | Development | dev-only secret | HMAC key for mock webhooks |
@@ -386,7 +386,7 @@ Any other transition throws `InvalidBookingStateException` and returns `409`. `P
 - **Neither depends on the other.** The job only keeps statuses current; see [section 11](#11-concurrency-and-booking-integrity).
 
 **Late payment.** A success notification that arrives at or after `PaymentExpiresAt` does not confirm the booking. Someone else may already have the slot. The booking moves to `Expired`, the payment becomes `RefundRequired`, and a warning is logged.
-- A success for a booking that is no longer `PendingPayment` for another reason (for example `Cancelled`) also marks the payment `RefundRequired`. So does a success for a payment that was `Cancelled` with its booking.
+- A success for a booking that is no longer `PendingPayment` for another reason (for example `Cancelled`) also marks the payment `RefundRequired`. So does a success for a payment that was `Cancelled` with its booking, or that had already been reported `Failed`.
 - A late payment never confirms a booking whose slot was given to someone else.
 
 **Other rules.**
@@ -426,6 +426,8 @@ Its webhook URL is then `/api/payments/webhooks/stripe`. The booking and payment
 1. Resolves the provider. An unknown provider gives `404`.
 2. Verifies the signature.
 3. Finds the payment by `(Provider, ProviderPaymentId)`. An unknown payment gives `404`.
+
+   The payment is created at the provider before it is saved here. A notification can therefore arrive while starting the payment is still waiting for the room lock. That notification gets `404`, and the payment counts on the provider to retry it; providers retry any non-`2xx` answer.
 4. In one transaction, locks the booking's room, then the booking, then the payment, and re-reads both.
 5. Applies the outcome:
    - **Success:** the booking becomes `Confirmed` and the payment `Succeeded`. A late success, or a success for a booking that is no longer pending, instead gives `RefundRequired` (see the late-payment rule in section 8).
@@ -434,7 +436,7 @@ Its webhook URL is then `/api/payments/webhooks/stripe`. The booking and payment
 The payment and the booking are saved together, so the update is atomic. The full table of outcomes, including notifications for cancelled payments, is in [section 11](#payment-and-cancellation-states).
 
 **Idempotency.**
-- **Repeated notifications.** A notification for a settled payment (`Succeeded`, `Failed`, `RefundRequired`) is logged and ignored, and the webhook still returns `200`. The check runs under the room lock, so concurrent duplicates are safe too. A failure that arrives after a success does not change anything. The one exception is a success for a `Cancelled` payment, which moves it to `RefundRequired`.
+- **Repeated notifications.** A notification for a settled payment (`Succeeded`, `Failed`, `RefundRequired`) is logged and ignored, and the webhook still returns `200`. The check runs under the room lock, so concurrent duplicates are safe too. A failure that arrives after a success does not change anything. The exceptions are a success for a `Cancelled` or `Failed` payment: money was taken, so the payment moves to `RefundRequired`.
 - **One pending payment per booking.** A partial unique index `ux_payments_booking_pending` on `payments ("BookingId") WHERE "Status" = 'Pending'` enforces it.
 - **Repeated start.** `StartPayment` returns the existing pending payment, with the same `PaymentId`, `ProviderPaymentId` and `CheckoutUrl`, without calling the provider again.
 - **Concurrent starts.** Both requests call the provider outside the lock, then save under the room lock one after the other. The second finds the first one's pending payment and returns it. Its own provider payment is logged as orphaned. The unique index stays as a safety net: if it rejects an insert (PostgreSQL `23505`), the pending payment that won is returned.
@@ -559,7 +561,7 @@ WHERE ("Status" IN ('Confirmed', 'PendingPayment'));
   - If not, it returns the same `409` as the first check and logs the provider payment as orphaned.
   - If a concurrent start saved a payment first, that payment is returned and this one is logged as orphaned.
 
-**Background expiration job.** `ExpirePendingBookingsService` runs every `Booking:ExpirationJobInterval`. Each run is one statement: overdue `PendingPayment` bookings become `Expired`, and their `Pending` payments become `Cancelled`.
+**Background expiration job.** `ExpirePendingBookingsService` runs every `Booking:ExpirationJobInterval`. Overdue `PendingPayment` bookings become `Expired`, and their `Pending` payments become `Cancelled`. A run works in batches of 500 bookings, one statement each, and continues while a batch comes back full, so no statement holds many row locks.
 - It selects the rows with `FOR NO KEY UPDATE SKIP LOCKED`, so it never waits for rows that requests hold. It therefore cannot deadlock with lazy expiration, and a skipped row is handled by a later run.
 - It is idempotent and safe on several instances at once.
 - It keeps stored statuses current for reads. Slot availability does not depend on it.
@@ -573,7 +575,7 @@ WHERE ("Status" IN ('Confirmed', 'PendingPayment'));
 | `Succeeded` | Paid; the booking is `Confirmed` | `Pending`, on a success inside the payment window |
 | `Failed` | The provider reported a failure; the booking is `PaymentFailed` | `Pending`, on a failure |
 | `Cancelled` | The booking was cancelled or expired while checkout was open | `Pending`, on cancellation or expiry |
-| `RefundRequired` | Money was taken, but the booking cannot be kept | `Pending` or `Cancelled` on a success that cannot confirm; `Succeeded` when the confirmed booking is cancelled |
+| `RefundRequired` | Money was taken, but the booking cannot be kept | `Pending`, `Cancelled` or `Failed` on a success that cannot confirm; `Succeeded` when the confirmed booking is cancelled |
 
 How a notification is applied, under the room lock:
 
@@ -585,10 +587,12 @@ How a notification is applied, under the room lock:
 | `Pending` | failure | payment `Failed`; booking `PaymentFailed` if still `PendingPayment` |
 | `Cancelled` | success | payment `RefundRequired` |
 | `Cancelled` | failure | ignored |
-| `Succeeded`, `Failed`, `RefundRequired` | any | ignored (a duplicate) |
+| `Failed` | success | payment `RefundRequired`; the booking stays `PaymentFailed`. Some providers let a failed payment succeed later, for example with another card. |
+| `Failed` | failure | ignored (a duplicate) |
+| `Succeeded`, `RefundRequired` | any | ignored (a duplicate) |
 
 - **Every handled or ignored notification returns `200`**, so the provider stops retrying.
-- **Concurrent notifications for one payment run one after another.** The first one decides and the rest are duplicates. A success and a failure racing each other give `Succeeded` + `Confirmed` or `Failed` + `PaymentFailed`, never a mix.
+- **Concurrent notifications for one payment run one after another.** The first one decides and the rest are duplicates. A success and a failure racing each other give `Confirmed` + `Succeeded` if the success is processed first. If the failure is first, they give `PaymentFailed` + `RefundRequired`: the success that follows means money was taken. A booking is never `Confirmed` without a `Succeeded` payment.
 - **A slot conflict on confirmation is not the provider's error.** If confirming ever hit the exclusion constraint, the booking would become `Expired`, the payment `RefundRequired`, and the provider would still get `200`.
 
 **Cancellation.**
@@ -610,7 +614,7 @@ How a notification is applied, under the room lock:
 |---|---|---|
 | `Booking:PaymentWindow` | `00:15:00` | Time to pay for a paid booking. Must be positive. |
 | `Booking:ExpirationJobEnabled` | `true` | Turns the background expiration job on or off. Slot availability does not depend on it. |
-| `Booking:ExpirationJobInterval` | `00:01:00` | Time between job runs. Must be positive. |
+| `Booking:ExpirationJobInterval` | `00:01:00` | Time between job runs. Must be between 1 ms and 49 days. |
 
 ### How the guarantees are tested
 
@@ -622,9 +626,9 @@ The integration tests run against a real PostgreSQL in Testcontainers, so they e
 | Test class | Proves |
 |---|---|
 | `ConcurrentBookingsApiTests` | 100 concurrent identical requests, and 100 staggered ones that all share one instant, give exactly one `201` and 99 `409`, for a free room and for a paid room with a slow exchange-rate provider. Also: a slot frees exactly at `PaymentExpiresAt` (1 µs earlier is still `409`), with a `FakeTimeProvider`; a room locked past `lock_timeout` gives `503`; the exclusion constraint rejects overlapping rows written around the API. |
-| `MultiInstanceBookingTests` | Two API hosts, each with its own DI container and connection pool, on one database: 100 identical and 100 staggered requests split 50/50 between them give exactly one `201`. |
+| `MultiInstanceBookingTests` | Two API hosts, each with its own DI container and connection pool, on one database: 100 identical and 100 staggered requests split 50/50 between them give exactly one `201`. Both hosts run in the test process, so they share static state; the load script below, run against two real processes, is the cross-process check. |
 | `RoomLockTests` | While a request for room A waits for room A's lock (detected through `pg_blocking_pids`, not by timing), a request for room B completes, and room A completes after the lock is released. A non-owner's cancellation gets `403` without waiting for the room lock. |
-| `ConcurrentPaymentsApiTests` | 50 concurrent cancel + success-notification pairs end in valid states. A late success after cancellation and rebooking requires a refund and leaves only the new booking active. 20 identical concurrent notifications make exactly one transition. Concurrent success and failure never mix states. Start payment racing cancellation leaves no `Pending` payment. Cancelling a confirmed paid booking requires a refund. |
+| `ConcurrentPaymentsApiTests` | 50 concurrent cancel + success-notification pairs end in valid states. A late success after cancellation and rebooking requires a refund and leaves only the new booking active. 20 identical concurrent notifications make exactly one transition. Concurrent success and failure end as `Confirmed` + `Succeeded` or `PaymentFailed` + `RefundRequired`, never a confirmed booking without its payment. Start payment racing cancellation leaves no `Pending` payment. Cancelling a confirmed paid booking requires a refund. |
 | `ExpirationJobTests` | With the job on and a `FakeTimeProvider`, an overdue booking is stored as `Expired` and its open payment `Cancelled`, while a booking still inside its window is left alone. |
 
 The job is off in all other tests, so they rely only on lazy expiration.
@@ -672,7 +676,7 @@ Options (also settable through environment variables; see `--help`):
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--urls` | `http://localhost:5000` | One or more comma-separated base URLs; requests are spread round-robin |
+| `--urls` | `http://localhost:5069` (the default `dotnet run` profile) | One or more comma-separated base URLs; requests are spread round-robin |
 | `--room` | `1` | Room to book |
 | `--start`, `--end` | a random hour between 2040 and 2049 | Interval in UTC, for example `2045-01-10T09:00:00Z` |
 | `-n`, `--requests` | `100` | Number of concurrent requests |
@@ -685,7 +689,8 @@ The script needs `bash` and `curl`; `--check-db` also needs `docker compose`.
 ### Limitations
 
 - **Refunds are status-only.** `RefundRequired` marks a payment whose money has to go back, and a warning is logged. No refund is sent to the provider.
-- **Orphaned provider payments are only logged.** When a payment start loses a race, its provider-side payment is not stored. It is logged as a warning, but not voided at the provider.
+- **Orphaned provider payments are only logged.** When a payment start fails after the provider call, for any reason (the booking changed, another start won, a `503` lock timeout), its provider-side payment is not stored. It is logged as a warning with the provider and its payment id, but not voided at the provider.
+- **Early notifications rely on provider retries.** A notification for a payment that is not saved yet gets `404`; it is processed when the provider retries it.
 - **Connection pools under heavy contention.** Requests waiting for a room lock each hold a database connection. Npgsql's default pool size (100 per instance) and PostgreSQL's default `max_connections` (100) have to be sized together for the number of instances. Otherwise connections run out before `lock_timeout` does.
 - **The constraint migration fails on purpose for overlapping data.** Before adding the exclusion constraint, `AddBookingNoOverlapConstraint` stores `Expired` on overdue `PendingPayment` rows. If two active bookings still overlap after that, they are real double bookings and the migration fails. They have to be resolved by hand.
 - **Times come from each instance's clock.** Expiry uses the application's `TimeProvider`, read under the room lock. Clock skew between instances only shifts which request wins at a deadline; it cannot create two active bookings, because the stored status is what every instance checks.
@@ -698,7 +703,7 @@ The script needs `bash` and `curl`; `--check-db` also needs `docker compose`.
 - **Starting a payment:** owner only. An admin may view and cancel any booking but does not pay for other users.
 - **Room list and room schedule** are visible to every authenticated user. The schedule returns a reduced DTO, `ScheduleEntryResponse` (`id`, `roomId`, `title`, `start`, `end`, `status`), with no owner, price, payment or currency data.
 - **Single check.** All ownership checks go through `BookingAccess.EnsureOwnerOrAdmin` and `BookingAccess.EnsureOwner` (extension methods on `ICurrentUser` in Domain).
-- **403 vs 404.** The booking is loaded first, so an unknown id returns `404` and an existing booking owned by someone else returns `403`. This follows the task requirement and tells the client exactly what went wrong. The trade-off is that a user can find out that a booking id exists. Ids are sequential anyway, and nothing about the booking is revealed. Returning `404` for other users' bookings would hide that, if it ever matters.
+- **403 vs 404.** The booking is loaded first, so an unknown id returns `404` and an existing booking owned by someone else returns `403`. This is a deliberate choice: it tells the client exactly what went wrong. The trade-off is that a user can find out that a booking id exists. Ids are sequential anyway, and nothing about the booking is revealed. Returning `404` for other users' bookings would hide that, if it ever matters.
 
 ## 13. Error handling
 
@@ -730,7 +735,7 @@ dotnet test
 ```
 
 Docker must be running; you do not need `docker compose`.
-- Each test class starts its own PostgreSQL 17 container with Testcontainers, raised to `max_connections=300` for the concurrency tests. The exceptions are `MultiInstanceBookingTests` and `RoomLockTests`: they share one container through a collection fixture (`SharedDatabaseFixture`) that runs two API hosts on it.
+- Each test class starts its own PostgreSQL 17 container with Testcontainers, raised to `max_connections=300` for the concurrency tests. The exceptions are `MultiInstanceBookingTests` and `RoomLockTests`: they share one container through a collection fixture (`SharedDatabaseFixture`) that runs two API hosts on it. Both hosts run in the test process; `scripts/concurrency-test.sh` checks two separate processes.
 - `WebApplicationFactory<Program>` runs the API in Development, so migrations and seed data are applied.
 - Each test uses its own future date, so tests do not affect each other.
 - The background expiration job is off unless a test turns it on.
@@ -780,128 +785,4 @@ The concurrency tests are described in more detail in [section 11](#how-the-guar
 
 ## 17. AI usage
 
-An AI coding assistant (Claude Code) was used during implementation. These are the prompts I used:
-
-### Claude Code prompts
-
-**1. Repository interfaces**
-```
-finish IRoomReppsitory with GetAllAsync andExistsAsync(roomId), add cancelation token
-
-aldo the same IBooking repository with
-GetByIdAsync(id)
-HasActiveOverlapAsync(roomId, start, end)
-GetActiveForRoomInRangeAsync(roomId, from, to) для розкладу
-AddAsync(booking)
-SaveChangesAsync()
-, cancleation token name ct
-```
-
-**2. Docker Compose**
-```
-write docker compose file for postgres
-```
-
-**3. Database configurations**
-```
-write configs for db in persistance
-```
-
-**4. Seed data**
-```
-create a new file seed, make it room1, room2, room3, different place and capacity
-```
-
-**5. DI extensions**
-```
-add persistance and domain layer extensions for di contaner and register
-```
-
-**6. Validation**
-```
-add fluent validation package and create validators, also register them in di container, addValidatorsFromAssembly
-```
-
-**7. Exception handling**
-```
-add exception handler for mapping domain exceptions, also add AddProblemDetails()
-```
-
-**8. Integration tests**
-```
-Add 4 integration tests in MeetingRooms.IntegrationTests using webappfactory, Testcontainers PostgreSql and FluentAssertions.
-The factory runs in Development and overrides ConnectionStrings:Default with the container's connection string
-Use room Id = 1 and a different future UTC date in each test so tests don't affect each other.
-
-Tests:
-1. Valid booking 201 and it appears in GET /api/room/1/bookings?date
-2. Overlapping booking 409.
-3. Booking that starts exactly when another ends 201.
-4. Cancelled booking disappears from the schedule and the same slot can be booked again.
-
-Run `dotnet test` and fix failures until all pass.
-```
-
-### Day 2 prompts
-
-**1. User table configuration**
-```
-Конфігурація User, унікальний індекс на Email, FK Booking.OwnerId → User.
-```
-
-**2. Seed users**
-```
-add new seed:four users and admin@test.com with genereted hash
-```
-
-**3. Fix DI so migrations can build the host**
-```
-оренні міграції будує весь застосунок, а в Development ASP.NET Core перевіряє DI-граф. BookingService тепер вимагає ICurrentUser, якого ще ніхто не зареєстрував, тож хост не збирається, і EF не може отримати DbContext.
-```
-
-**4. auth tests**
-```
-Тести:
-4 старі тести з авторизованим клієнтом;
-без токена → 401;
-чуже скасування → 403, бронювання лишається активним;
-адмін скасовує чуже → 200;
-OwnerId = поточний користувач.
-```
-
-**5. Booking statuses**
-```
-BookingStatus: PendingPayment, Confirmed, PaymentFailed, Expired, Cancelled (старий Active стає Confirmed).
-```
-
-**6. Payment tests**
-```
-Yes, add the partial unique index on payments (BookingId) WHERE Status = 'Pending' in a new migration. If SaveChanges in StartPaymentAsync fails with a unique violation (PostgresException SqlState 23505), reload the existing Pending payment for the booking and return it. Keep it simple.
-
-
-Tests (Mock provider, FakeTimeProvider, a helper that builds a signed webhook body):
-1. Paid booking -> start payment -> success webhook -> booking Confirmed, in schedule.
-2. Failure webhook -> booking PaymentFailed, same slot can be booked again.
-3. Duplicate success webhook -> 200, booking still Confirmed, exactly one Payment, unchanged.
-4. Failure after success for the same payment -> 200, ignored.
-5. Invalid signature -> 400, nothing changes.
-6. Late success after PaymentExpiresAt -> booking Expired, payment RefundRequired, not in schedule.
-7. Another user starts payment for someone else's booking -> 403.
-8. Starting payment twice returns the same ProviderPaymentId.
-
-Run `dotnet build` and `dotnet test` until all pass. Do not touch README.
-```
-
-**7. Exchange tests**
-
-Tests (replace IExchangeRateProvider with a fake via ConfigureTestServices; never call the real API in tests):
-1. Paid booking with 50 USD at fixed rate 0.9 -> 201, AmountEur 45.00, rate 0.9, original amount/currency stored.
-2. Paid booking in EUR -> rate 1, provider not called.
-3. Amount that does not cover the price after conversion -> 400.
-4. Paid booking without amount/currency -> 400.
-5. Rate provider unavailable -> 503, no booking created.
-6. Free room ignores amount/currency.
-Update existing paid-booking tests to send a sufficient amount.
-
-Run `dotnet build` and `dotnet test` until all pass. Do not touch README.
-```
+How an AI coding assistant was used during development, with the prompts, is described in [docs/AI_USAGE.md](docs/AI_USAGE.md).

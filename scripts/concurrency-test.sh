@@ -3,7 +3,7 @@
 # that exactly one of them succeeds (201) and every other one is rejected.
 #
 # Usage: scripts/concurrency-test.sh [options]
-#   --urls URL[,URL]     API base URLs; requests are spread round-robin   (env BASE_URLS, default http://localhost:5000)
+#   --urls URL[,URL]     API base URLs; requests are spread round-robin   (env BASE_URLS, default http://localhost:5069)
 #   --room ID            room id                                         (env ROOM_ID,   default 1, a free room)
 #   --start ISO          interval start, UTC                             (env START,     default a random future hour)
 #   --end ISO            interval end, UTC                               (env END,       default START + 1 hour)
@@ -22,7 +22,7 @@
 
 set -euo pipefail
 
-BASE_URLS=${BASE_URLS:-http://localhost:5000}
+BASE_URLS=${BASE_URLS:-http://localhost:5069}
 ROOM_ID=${ROOM_ID:-1}
 START=${START:-}
 END=${END:-}
@@ -59,6 +59,10 @@ done
 [[ $REQUESTS =~ ^[1-9][0-9]*$ ]] || fail "--requests must be a positive integer"
 [[ $ROOM_ID =~ ^[1-9][0-9]*$ ]] || fail "--room must be a positive integer"
 [[ -z $AMOUNT && -z $CURRENCY || -n $AMOUNT && -n $CURRENCY ]] || fail "--amount and --currency go together"
+[[ -z $AMOUNT || $AMOUNT =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "--amount must be a number, for example 50 or 49.90"
+
+# Escapes a value for use inside a JSON string: backslashes first, then double quotes.
+json_escape() { local value=${1//\\/\\\\}; printf '%s' "${value//\"/\\\"}"; }
 
 # Formats a Unix time as ISO-8601 UTC with GNU date, falling back to BSD date.
 iso_utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
@@ -78,14 +82,14 @@ WORK_DIR=$(mktemp -d)
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 # --- Log in once; the token is accepted by every instance that shares the signing key. ---
-login_body=$(printf '{"email":"%s","password":"%s"}' "$EMAIL" "$PASSWORD")
+login_body=$(printf '{"email":"%s","password":"%s"}' "$(json_escape "$EMAIL")" "$(json_escape "$PASSWORD")")
 login_response=$(curl -sS --max-time 10 -X POST "${URLS[0]}/api/auth/login" \
   -H 'Content-Type: application/json' -d "$login_body") || fail "cannot reach ${URLS[0]}"
 TOKEN=$(printf '%s' "$login_response" | sed -n 's/.*"accessToken":"\([^"]*\)".*/\1/p')
 [[ -n $TOKEN ]] || fail "login failed: $login_response"
 
 payment_fields=""
-[[ -n $AMOUNT ]] && payment_fields=$(printf ',"amount":%s,"currency":"%s"' "$AMOUNT" "$CURRENCY")
+[[ -n $AMOUNT ]] && payment_fields=$(printf ',"amount":%s,"currency":"%s"' "$AMOUNT" "$(json_escape "$CURRENCY")")
 
 echo "Booking room $ROOM_ID for $START – $END with $REQUESTS concurrent requests to: ${URLS[*]}"
 
@@ -94,7 +98,7 @@ GATE="$WORK_DIR/gate"
 for (( i = 0; i < REQUESTS; i++ )); do
   url=${URLS[i % ${#URLS[@]}]}
   body=$(printf '{"roomId":%s,"title":"Concurrency test %s","start":"%s","end":"%s"%s}' \
-    "$ROOM_ID" "$i" "$START" "$END" "$payment_fields")
+    "$ROOM_ID" "$i" "$(json_escape "$START")" "$(json_escape "$END")" "$payment_fields")
   (
     while [[ ! -e $GATE ]]; do sleep 0.01; done
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST "$url/api/bookings" \
