@@ -156,23 +156,12 @@ public sealed class ConcurrentBookingsApiTests(MeetingRoomsApiFactory factory) :
                 roomId, $"Staggered {i}", At(date, 8).AddMinutes(i), At(date, 9).AddMinutes(40 + i)))
             .ToList();
 
-    // All requests wait on one gate, so they reach the API together.
-    private static async Task<HttpStatusCode[]> SendConcurrentlyAsync(HttpClient client, IReadOnlyList<CreateBookingRequest> requests)
-    {
-        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var tasks = requests
-            .Select(async request =>
-            {
-                await gate.Task;
-                using var response = await client.PostAsJsonAsync("/api/bookings", request);
-                return response.StatusCode;
-            })
-            .ToArray();
-
-        gate.SetResult();
-        return await Task.WhenAll(tasks);
-    }
+    private static Task<HttpStatusCode[]> SendConcurrentlyAsync(HttpClient client, IReadOnlyList<CreateBookingRequest> requests) =>
+        Concurrently.RunAsync(requests.Select(request => (Func<Task<HttpStatusCode>>)(async () =>
+        {
+            using var response = await client.PostAsJsonAsync("/api/bookings", request);
+            return response.StatusCode;
+        })));
 
     private static void ShouldHaveExactlyOneWinner(HttpStatusCode[] statuses) =>
         statuses

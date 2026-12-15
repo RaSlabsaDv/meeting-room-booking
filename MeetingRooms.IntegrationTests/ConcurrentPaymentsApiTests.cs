@@ -183,22 +183,8 @@ public sealed class ConcurrentPaymentsApiTests(MeetingRoomsApiFactory factory) :
         (await StateAsync(booking.Id, payment.PaymentId)).Should().Be((BookingStatus.Cancelled, PaymentStatus.RefundRequired));
     }
 
-    // All operations wait on one gate, so they reach the API together.
-    private static async Task<HttpStatusCode[]> RunConcurrentlyAsync(IEnumerable<Func<Task<HttpStatusCode>>> operations)
-    {
-        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var tasks = operations
-            .Select(async operation =>
-            {
-                await gate.Task;
-                return await operation();
-            })
-            .ToArray();
-
-        gate.SetResult();
-        return await Task.WhenAll(tasks);
-    }
+    private static Task<HttpStatusCode[]> RunConcurrentlyAsync(IEnumerable<Func<Task<HttpStatusCode>>> operations) =>
+        Concurrently.RunAsync(operations);
 
     private async Task<List<(BookingResponse Booking, PaymentResponse Payment)>> CreateBookingsWithPaymentsAsync(
         DateOnly date, int count)
