@@ -47,22 +47,6 @@ public sealed class ExpirationJobTests(MeetingRoomsApiFactory factory) : IClassF
         (await factory.GetBookingAsync(stillOpen.Id)).Status.Should().Be(BookingStatus.PendingPayment);
     }
 
-    [Fact]
-    public async Task Job_IsDisabledInTestsByDefault()
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
-        var app = factory.WithFakeTime(clock);
-        var owner = await app.CreateAuthenticatedClientAsync(TestUsers.User1);
-        var booking = await CreatePaidBookingAsync(owner, new DateOnly(2034, 1, 11), hour: 9);
-
-        clock.Advance(PaymentWindow + 5 * JobInterval);
-
-        // Timers on a FakeTimeProvider run inside Advance, so an enabled job would have been triggered by now;
-        // a short grace period covers its asynchronous database write.
-        await Task.Delay(TimeSpan.FromMilliseconds(500));
-        (await factory.GetBookingAsync(booking.Id)).Status.Should().Be(BookingStatus.PendingPayment);
-    }
-
     private static async Task EventuallyAsync(Func<Task<bool>> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);

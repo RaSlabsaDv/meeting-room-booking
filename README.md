@@ -10,6 +10,7 @@ An ASP.NET Core Web API for booking meeting rooms.
 - **Paid rooms.** A room has an optional hourly price in EUR. A booking in a free room is confirmed at once. A booking in a paid room waits for payment within a payment window.
 - **Payments.** Payments go through a provider abstraction. The only implementation is a Mock provider with HMAC-signed webhooks and a development-only endpoint that completes a payment.
 - **Currency conversion.** For a paid room the user sends an amount and a currency. The API converts the amount to EUR with live rates from Frankfurter, behind its own abstraction, and requires it to cover the price.
+- **Safe under concurrency.** Concurrent requests for the same slot produce exactly one booking, also across several API instances. A per-room lock and a PostgreSQL exclusion constraint guarantee it; see [section 11](#11-concurrency-and-booking-integrity).
 
 Business rules are enforced in the domain layer. Every error is returned as ProblemDetails.
 
@@ -24,10 +25,10 @@ MeetingRooms.Api ─────────► MeetingRooms.Domain ◄───
 
 | Project | Responsibility |
 |---|---|
-| **MeetingRooms.Domain** | Entities (`Room`, `Booking`, `Payment`, `User`) and their invariants, enums, domain exceptions, abstractions (repositories, `ICurrentUser`, `IPaymentProvider`, `IPaymentProviderResolver`, `IExchangeRateProvider`), domain services (`BookingService`, `RoomService`, `PaymentService`, `CurrencyConverter`), the ownership checks (`Authorization/BookingAccess`) and `BookingOptions`. It references only `Microsoft.Extensions.*` abstractions (DI, Options, Logging), not EF Core or ASP.NET Core. |
-| **MeetingRooms.Persistence** | EF Core `AppDbContext` for PostgreSQL, entity configurations, seed data (rooms, users), migrations and the repository implementations. |
+| **MeetingRooms.Domain** | Entities (`Room`, `Booking`, `Payment`, `User`) and their invariants, enums, domain exceptions, abstractions (repositories, `IUnitOfWork`, `IRoomLock`, `ICurrentUser`, `IPaymentProvider`, `IPaymentProviderResolver`, `IExchangeRateProvider`), domain services (`BookingService`, `RoomService`, `PaymentService`, `CurrencyConverter`), the ownership checks (`Authorization/BookingAccess`) and `BookingOptions`. It references only `Microsoft.Extensions.*` abstractions (DI, Options, Logging), not EF Core or ASP.NET Core. |
+| **MeetingRooms.Persistence** | EF Core `AppDbContext` for PostgreSQL, entity configurations, seed data (rooms, users), migrations, the repository implementations, the unit of work and room lock, and the translation of PostgreSQL concurrency errors into domain exceptions. |
 | **MeetingRooms.Integrations** | External providers: `MockPaymentProvider` with its `PaymentProviderResolver`, and `FrankfurterExchangeRateProvider`, a typed `HttpClient`. |
-| **MeetingRooms.Api** | Controllers, minimal-API mock payment endpoint, DTOs, FluentValidation validators, JWT authentication, `HttpCurrentUser`, the global exception handler and DI setup. Controllers contain no business rules. |
+| **MeetingRooms.Api** | Controllers, minimal-API mock payment endpoint, DTOs, FluentValidation validators, JWT authentication, `HttpCurrentUser`, the global exception handler, the background expiration job and DI setup. Controllers contain no business rules. |
 | **MeetingRooms.IntegrationTests** | End-to-end tests against a real PostgreSQL started by Testcontainers. |
 
 **Where business rules live**
@@ -98,6 +99,8 @@ MeetingRooms.Api ─────────► MeetingRooms.Domain ◄───
 | `Jwt:ExpirationMinutes` | `appsettings.json` | `60` | Token lifetime |
 | `Jwt:SigningKey` | Development | dev-only key | HMAC-SHA256 key, at least 32 bytes. The app does not start without it. |
 | `Booking:PaymentWindow` | `appsettings.json` | `00:15:00` | Time to pay for a paid booking. Must be positive. |
+| `Booking:ExpirationJobEnabled` | `appsettings.json` | `true` | Turns the background expiration job on or off |
+| `Booking:ExpirationJobInterval` | `appsettings.json` | `00:01:00` | Time between expiration job runs. Must be positive. |
 | `Payments:DefaultProvider` | `appsettings.json` | `Mock` | Payment provider used for new payments. The app does not start if it is missing or unknown. |
 | `Payments:Mock:CheckoutBaseUrl` | Development | `http://localhost:5069/mock-checkout` | Base of the mock checkout URL |
 | `Payments:Mock:Secret` | Development | dev-only secret | HMAC key for mock webhooks |
@@ -145,10 +148,10 @@ A request without a valid token to a non-anonymous endpoint returns `401` with a
 | `GET` | `/api/rooms/{roomId}/bookings?date=YYYY-MM-DD` | Authenticated | Confirmed bookings of the room that overlap the UTC day, ordered by start. Reduced fields. | `200`, `400`, `401`, `404` |
 | `POST` | `/api/bookings` | Authenticated | Create a booking owned by the current user. Paid rooms need `amount` + `currency`. | `201`, `400`, `401`, `404`, `409`, `503` |
 | `GET` | `/api/bookings/{id}` | Owner/Admin | Full booking, including price and conversion data | `200`, `401`, `403`, `404` |
-| `POST` | `/api/bookings/{id}/cancel` | Owner/Admin | Cancel a `Confirmed` or `PendingPayment` booking. The row is kept. | `200`, `401`, `403`, `404`, `409` |
-| `POST` | `/api/bookings/{id}/payments` | Owner | Start a payment for a `PendingPayment` booking, or return the existing pending one | `201`, `401`, `403`, `404`, `409` |
-| `POST` | `/api/payments/webhooks/{provider}` | Anonymous (provider signature) | Payment provider notification. The `{provider}` match is case-insensitive, for example `mock`. | `200`, `400`, `404` |
-| `POST` | `/api/payments/mock/{providerPaymentId}/complete?outcome=succeeded\|failed` | Owner/Admin, **Development only** | Simulate the user finishing mock checkout | `200`, `400`, `401`, `403`, `404` |
+| `POST` | `/api/bookings/{id}/cancel` | Owner/Admin | Cancel a `Confirmed` or `PendingPayment` booking. The row is kept. | `200`, `401`, `403`, `404`, `409`, `503` |
+| `POST` | `/api/bookings/{id}/payments` | Owner | Start a payment for a `PendingPayment` booking, or return the existing pending one | `201`, `401`, `403`, `404`, `409`, `503` |
+| `POST` | `/api/payments/webhooks/{provider}` | Anonymous (provider signature) | Payment provider notification. The `{provider}` match is case-insensitive, for example `mock`. | `200`, `400`, `404`, `409`, `503` |
+| `POST` | `/api/payments/mock/{providerPaymentId}/complete?outcome=succeeded\|failed` | Owner/Admin, **Development only** | Simulate the user finishing mock checkout | `200`, `400`, `401`, `403`, `404`, `409`, `503` |
 
 ### Login
 
@@ -351,15 +354,17 @@ Somebody else's booking, `403 Forbidden`:
 
 ```
                     create (free room)
-   ──────────────────────────────────────────────►  Confirmed ──cancel──► Cancelled
+   ──────────────────────────────────────────────►  Confirmed ──cancel──► Cancelled (paid: payment → RefundRequired)
                                                        ▲
    create (paid room)                                  │ success webhook, before PaymentExpiresAt
    ──────────────────►  PendingPayment ────────────────┘
-                            │  │  │
-                            │  │  └── cancel ─────────────────────────► Cancelled
-                            │  └───── failure webhook ─────────────────► PaymentFailed
-                            └──────── success webhook at/after
-                                      PaymentExpiresAt ────────────────► Expired (payment → RefundRequired)
+                          │  │  │  │
+                          │  │  │  └── cancel ──────────────────────────► Cancelled (open payment → Cancelled)
+                          │  │  └───── failure webhook ──────────────────► PaymentFailed
+                          │  └──────── success webhook at/after
+                          │            PaymentExpiresAt ─────────────────► Expired (payment → RefundRequired)
+                          └─────────── PaymentExpiresAt passed, stored by
+                                       a new booking or the job ─────────► Expired (open payment → Cancelled)
 ```
 
 | Method on `Booking` | Allowed from | To |
@@ -367,6 +372,7 @@ Somebody else's booking, `403 Forbidden`:
 | `ConfirmPayment(now)` | `PendingPayment`, and only if `now < PaymentExpiresAt`. Otherwise `PaymentWindowExpiredException` and the status does not change. | `Confirmed` |
 | `FailPayment()` | `PendingPayment` | `PaymentFailed` |
 | `Expire(now)` | `PendingPayment`, and only if `now >= PaymentExpiresAt` | `Expired` |
+| `ExpireBecauseSlotTaken()` | `PendingPayment`. Used if confirming a payment finds the slot taken. | `Expired` |
 | `Cancel(now)` | `Confirmed`, `PendingPayment` (sets `CancelledAt`) | `Cancelled` |
 
 Any other transition throws `InvalidBookingStateException` and returns `409`. `PaymentFailed`, `Expired` and `Cancelled` are final.
@@ -375,9 +381,13 @@ Any other transition throws `InvalidBookingStateException` and returns `409`. `P
 - `PriceEur = hours × PricePerHourEur`. Partial hours are charged pro rata, and the result is rounded to cents with `MidpointRounding.AwayFromZero`.
 - `PaymentExpiresAt = now + Booking:PaymentWindow`, which is 15 minutes by default.
 
-**Which bookings block a slot.** A booking blocks its slot if it is `Confirmed`, or if it is `PendingPayment` with `PaymentExpiresAt > now`. Two bookings overlap when `existing.Start < new.End && new.Start < existing.End`, so back-to-back bookings are allowed. The overlap query compares against the current time, so an unpaid booking stops blocking its slot as soon as its window passes. No background job is needed for that, and the row keeps the status `PendingPayment` until something else changes it.
+**Which bookings block a slot.** A booking blocks its slot if it is `Confirmed`, or if it is `PendingPayment` with `PaymentExpiresAt > now`. Two bookings overlap when `existing.Start < new.End && new.Start < existing.End`, so back-to-back bookings are allowed. An unpaid booking stops blocking its slot exactly when its window passes.
+- **Expiry is stored in two ways.** A new booking for an overlapping interval stores `Expired` on it under the room lock, before its own insert. The background job stores it on the rest.
+- **Neither depends on the other.** The job only keeps statuses current; see [section 11](#11-concurrency-and-booking-integrity).
 
-**Late payment.** A success notification that arrives at or after `PaymentExpiresAt` does not confirm the booking. Someone else may already have the slot. The booking moves to `Expired`, the payment becomes `RefundRequired`, and a warning is logged. A success for a booking that is no longer `PendingPayment` for another reason (for example `Cancelled`) also marks the payment `RefundRequired`.
+**Late payment.** A success notification that arrives at or after `PaymentExpiresAt` does not confirm the booking. Someone else may already have the slot. The booking moves to `Expired`, the payment becomes `RefundRequired`, and a warning is logged.
+- A success for a booking that is no longer `PendingPayment` for another reason (for example `Cancelled`) also marks the payment `RefundRequired`. So does a success for a payment that was `Cancelled` with its booking.
+- A late payment never confirms a booking whose slot was given to someone else.
 
 **Other rules.**
 - All times are stored and compared in UTC.
@@ -416,23 +426,26 @@ Its webhook URL is then `/api/payments/webhooks/stripe`. The booking and payment
 1. Resolves the provider. An unknown provider gives `404`.
 2. Verifies the signature.
 3. Finds the payment by `(Provider, ProviderPaymentId)`. An unknown payment gives `404`.
-4. Applies the outcome:
+4. In one transaction, locks the booking's room, then the booking, then the payment, and re-reads both.
+5. Applies the outcome:
    - **Success:** the booking becomes `Confirmed` and the payment `Succeeded`. A late success, or a success for a booking that is no longer pending, instead gives `RefundRequired` (see the late-payment rule in section 8).
    - **Failure:** the payment becomes `Failed`. The booking becomes `PaymentFailed` if it is still `PendingPayment`.
 
-The payment and the booking are saved in one `SaveChanges`, so the update is atomic.
+The payment and the booking are saved together, so the update is atomic. The full table of outcomes, including notifications for cancelled payments, is in [section 11](#payment-and-cancellation-states).
 
 **Idempotency.**
-- **Repeated notifications.** A notification for a payment that is no longer `Pending` (`Succeeded`, `Failed`, `RefundRequired`) is logged and ignored, and the webhook still returns `200`. Provider retries and duplicates are safe, and a failure that arrives after a success does not change anything.
+- **Repeated notifications.** A notification for a settled payment (`Succeeded`, `Failed`, `RefundRequired`) is logged and ignored, and the webhook still returns `200`. The check runs under the room lock, so concurrent duplicates are safe too. A failure that arrives after a success does not change anything. The one exception is a success for a `Cancelled` payment, which moves it to `RefundRequired`.
 - **One pending payment per booking.** A partial unique index `ux_payments_booking_pending` on `payments ("BookingId") WHERE "Status" = 'Pending'` enforces it.
 - **Repeated start.** `StartPayment` returns the existing pending payment, with the same `PaymentId`, `ProviderPaymentId` and `CheckoutUrl`, without calling the provider again.
-- **Concurrent starts.** If two requests race and the index rejects the second insert (PostgreSQL `23505`), the loser reloads and returns the winner's pending payment.
+- **Concurrent starts.** Both requests call the provider outside the lock, then save under the room lock one after the other. The second finds the first one's pending payment and returns it. Its own provider payment is logged as orphaned. The unique index stays as a safety net: if it rejects an insert (PostgreSQL `23505`), the pending payment that won is returned.
 - **Unique provider ids.** `(Provider, ProviderPaymentId)` is unique.
 
 **Starting a payment.** All of these must hold:
 - the caller is the booking owner (admins are not an exception);
 - the booking is `PendingPayment` (otherwise `409`);
 - the payment window is still open (otherwise `409 Payment window expired`).
+
+These are checked before the provider is called and again under the room lock before the payment is saved, so a booking cancelled or expired in the meantime gets no payment.
 
 **Development-only mock completion.** `POST /api/payments/mock/{providerPaymentId}/complete?outcome=succeeded|failed`:
 - builds and signs a notification exactly as the Mock provider would, and runs it through the same `HandleNotificationAsync` as the real webhook;
@@ -450,7 +463,7 @@ The payment and the booking are saved in one `SaveChanges`, so the update is ato
 **Request rules.**
 - **Validator:** `amount` and `currency` must be sent together or not at all. `amount` must be > 0, and `currency` must be 3 letters in any case.
 - **Domain:** the currency is stored in upper case. A paid booking without them gets `400`.
-- **Order of checks:** the overlap check runs before the rate is fetched, so a booking for an occupied slot does not call the external API.
+- **Order of checks:** a quick overlap check runs before the rate is fetched, so a booking for an obviously occupied slot does not call the external API. The rate is fetched outside the booking transaction, and the decisive overlap check runs afterwards under the room lock (see section 11).
 
 **Abstraction and provider.**
 - Domain defines `IExchangeRateProvider.GetRateAsync(from, to)`, which returns an `ExchangeRate(From, To, Rate, Date, Source)`.
@@ -489,7 +502,195 @@ Both steps use `MidpointRounding.AwayFromZero`. The stored values always satisfy
 
 `BookingService` and `CurrencyConverter` do not change. Tests replace the provider in DI with `FakeExchangeRateProvider`.
 
-## 11. Authorization rules
+## 11. Concurrency and booking integrity
+
+### Guarantees
+
+- **One winner.** Of any number of concurrent requests for the same or overlapping intervals in a room, exactly one succeeds. The others get `409`. This holds across several API instances that share one database, because all coordination happens in PostgreSQL, not in process memory.
+- **Rooms are independent.** Requests for different rooms never wait for each other. There is no global lock.
+- **Exact expiry.** An unpaid booking frees its slot exactly at `PaymentExpiresAt`, to the microsecond precision of `timestamptz`, however late the background job runs.
+- **No double confirmation.** A late payment never creates a second confirmed booking. It is recorded as `RefundRequired` instead.
+- **Consistent payment state.** Cancellation, payment start and payment notifications for one booking never interleave. Every booking and its payments end in a consistent pair of statuses.
+- **No lock during network calls.** Calls to the exchange-rate and payment providers never run while a room is locked.
+
+### How it works
+
+**Per-room lock.** Every operation that changes a room's schedule runs in one Read Committed transaction (`IUnitOfWork`). That covers creating a booking, cancelling it, starting a payment and handling a payment notification. The transaction starts by locking the room's row (`IRoomLock`):
+
+```sql
+SELECT * FROM rooms WHERE "Id" = @roomId FOR NO KEY UPDATE
+```
+
+- Requests for the same room queue on this lock; requests for other rooms do not touch it.
+- `FOR NO KEY UPDATE` conflicts with itself, but not with the `KEY SHARE` lock that inserting a booking takes on its room for the foreign key.
+- Read Committed is enough: every statement after the lock sees everything committed before the lock was granted.
+- The current time is read after the lock is acquired, because waiting for it can take long enough to cross a payment deadline.
+
+**Creating a booking.**
+1. Validate the request and read the room without a lock.
+2. Run a quick overlap check without a lock. An obviously taken slot gets `409` before any exchange-rate call. This check never decides on its own.
+3. For a paid room, fetch the exchange rate, outside any transaction.
+4. In one transaction: lock the room → re-check that it is active and re-read its price → read the current time → expire overdue bookings in the interval → check for overlaps → insert → commit.
+
+**Lazy expiration.** Under the room lock, step 4 stores `Expired` on every `PendingPayment` booking that overlaps the requested interval and whose `PaymentExpiresAt <= now`. Their `Pending` payments become `Cancelled` in the same statement. This is what frees a slot at the exact deadline: correctness never depends on the background job.
+
+**Exclusion constraint as a safety net.** Migration `AddBookingNoOverlapConstraint` creates the `btree_gist` extension and this constraint:
+
+```sql
+ALTER TABLE bookings ADD CONSTRAINT ex_bookings_room_no_overlap
+EXCLUDE USING gist ("RoomId" WITH =, tstzrange("Start", "End", '[)') WITH &&)
+WHERE ("Status" IN ('Confirmed', 'PendingPayment'));
+```
+
+- `'[)'` makes the ranges half-open, so back-to-back bookings are allowed.
+- It rejects any second active booking for the same instant, even one written around the application.
+- A constraint cannot use `now()`, so a `PendingPayment` booking holds its range until `Expired` is stored. Lazy expiration under the lock stores it before the insert.
+- A violation (`23P01`) is reported as `409 Booking conflict`.
+
+**Row locks and lock order.** After the room, an operation locks the booking row, then the booking's payment rows (in `Id` order), each with `FOR NO KEY UPDATE`. They are re-read at that point, so decisions use the current state. The order is the same everywhere: **room → booking → payment**. That keeps the operations from deadlocking each other.
+
+**Optimistic concurrency.** `bookings` and `payments` use PostgreSQL's `xmin` system column as a concurrency token (a shadow property; no column is added). Saving a row that changed since it was read fails, which can only happen if something bypasses the locks:
+- API calls answer `409`;
+- a payment notification re-reads the payment. If it is already settled, the notification is treated as a duplicate (`200`). Otherwise the provider gets an error and retries.
+
+**External calls outside the lock.**
+- **Exchange rate:** fetched before the booking transaction starts.
+- **Payment provider:** `StartPayment` creates the provider payment before its transaction. Under the lock it then checks again that the booking is `PendingPayment` and its window is open.
+  - If not, it returns the same `409` as the first check and logs the provider payment as orphaned.
+  - If a concurrent start saved a payment first, that payment is returned and this one is logged as orphaned.
+
+**Background expiration job.** `ExpirePendingBookingsService` runs every `Booking:ExpirationJobInterval`. Each run is one statement: overdue `PendingPayment` bookings become `Expired`, and their `Pending` payments become `Cancelled`.
+- It selects the rows with `FOR NO KEY UPDATE SKIP LOCKED`, so it never waits for rows that requests hold. It therefore cannot deadlock with lazy expiration, and a skipped row is handled by a later run.
+- It is idempotent and safe on several instances at once.
+- It keeps stored statuses current for reads. Slot availability does not depend on it.
+- An error is logged and the next run tries again.
+
+### Payment and cancellation states
+
+| Payment status | Meaning | Reached from |
+|---|---|---|
+| `Pending` | Checkout is open at the provider | Start payment |
+| `Succeeded` | Paid; the booking is `Confirmed` | `Pending`, on a success inside the payment window |
+| `Failed` | The provider reported a failure; the booking is `PaymentFailed` | `Pending`, on a failure |
+| `Cancelled` | The booking was cancelled or expired while checkout was open | `Pending`, on cancellation or expiry |
+| `RefundRequired` | Money was taken, but the booking cannot be kept | `Pending` or `Cancelled` on a success that cannot confirm; `Succeeded` when the confirmed booking is cancelled |
+
+How a notification is applied, under the room lock:
+
+| Payment | Notification | Result |
+|---|---|---|
+| `Pending` | success, booking `PendingPayment`, window open | booking `Confirmed`, payment `Succeeded` |
+| `Pending` | success at or after `PaymentExpiresAt` | booking `Expired`, payment `RefundRequired` |
+| `Pending` | success, booking already `Cancelled`, `Expired` or `PaymentFailed` | payment `RefundRequired` |
+| `Pending` | failure | payment `Failed`; booking `PaymentFailed` if still `PendingPayment` |
+| `Cancelled` | success | payment `RefundRequired` |
+| `Cancelled` | failure | ignored |
+| `Succeeded`, `Failed`, `RefundRequired` | any | ignored (a duplicate) |
+
+- **Every handled or ignored notification returns `200`**, so the provider stops retrying.
+- **Concurrent notifications for one payment run one after another.** The first one decides and the rest are duplicates. A success and a failure racing each other give `Succeeded` + `Confirmed` or `Failed` + `PaymentFailed`, never a mix.
+- **A slot conflict on confirmation is not the provider's error.** If confirming ever hit the exclusion constraint, the booking would become `Expired`, the payment `RefundRequired`, and the provider would still get `200`.
+
+**Cancellation.**
+- The owner-or-admin check runs before the room lock, so other users never hold it. It runs again on the locked row.
+- Cancelling a `Confirmed` paid booking moves its `Succeeded` payment to `RefundRequired`.
+- Cancelling a `PendingPayment` booking with an open checkout moves that payment to `Cancelled`. If the user pays anyway, the success notification moves it to `RefundRequired`.
+
+### Errors
+
+| Status | Title | When |
+|---|---|---|
+| `409` | Booking conflict | The interval overlaps an active booking (application check or exclusion constraint), or a concurrent request changed the same booking first (`xmin` check, or a deadlock reported by PostgreSQL) |
+| `409` | Invalid booking state, Payment window expired | The operation does not fit the booking's current state, for example starting a payment after the booking was cancelled |
+| `503` | Service busy | The room stayed locked by other requests for longer than `lock_timeout`. Every transaction sets `SET LOCAL lock_timeout = '5s'`. The request can be retried. |
+
+### Configuration
+
+| Key | Default | Purpose |
+|---|---|---|
+| `Booking:PaymentWindow` | `00:15:00` | Time to pay for a paid booking. Must be positive. |
+| `Booking:ExpirationJobEnabled` | `true` | Turns the background expiration job on or off. Slot availability does not depend on it. |
+| `Booking:ExpirationJobInterval` | `00:01:00` | Time between job runs. Must be positive. |
+
+### How the guarantees are tested
+
+The integration tests run against a real PostgreSQL in Testcontainers, so they exercise the actual locks and constraints.
+- **Concurrent requests.** Concurrent requests are released together from a start gate (a `TaskCompletionSource`).
+- **Database invariant.** Every concurrency test also checks the database directly: no two active bookings of the room overlap.
+- **Unique dates.** Each test uses its own future date.
+
+| Test class | Proves |
+|---|---|
+| `ConcurrentBookingsApiTests` | 100 concurrent identical requests, and 100 staggered ones that all share one instant, give exactly one `201` and 99 `409`, for a free room and for a paid room with a slow exchange-rate provider. Also: a slot frees exactly at `PaymentExpiresAt` (1 µs earlier is still `409`), with a `FakeTimeProvider`; a room locked past `lock_timeout` gives `503`; the exclusion constraint rejects overlapping rows written around the API. |
+| `MultiInstanceBookingTests` | Two API hosts, each with its own DI container and connection pool, on one database: 100 identical and 100 staggered requests split 50/50 between them give exactly one `201`. |
+| `RoomLockTests` | While a request for room A waits for room A's lock (detected through `pg_blocking_pids`, not by timing), a request for room B completes, and room A completes after the lock is released. A non-owner's cancellation gets `403` without waiting for the room lock. |
+| `ConcurrentPaymentsApiTests` | 50 concurrent cancel + success-notification pairs end in valid states. A late success after cancellation and rebooking requires a refund and leaves only the new booking active. 20 identical concurrent notifications make exactly one transition. Concurrent success and failure never mix states. Start payment racing cancellation leaves no `Pending` payment. Cancelling a confirmed paid booking requires a refund. |
+| `ExpirationJobTests` | With the job on and a `FakeTimeProvider`, an overdue booking is stored as `Expired` and its open payment `Cancelled`, while a booking still inside its window is left alone. |
+
+The job is off in all other tests, so they rely only on lazy expiration.
+
+### Load test script
+
+`scripts/concurrency-test.sh` fires concurrent, identical booking requests at running API instances. It prints the status codes and exits non-zero unless exactly one request got `201`.
+
+1. Start the database:
+
+   ```bash
+   docker compose up -d
+   ```
+
+2. Start one or two API instances, each in its own terminal:
+
+   ```bash
+   dotnet run --project MeetingRooms.Api --urls http://localhost:5001
+   dotnet run --project MeetingRooms.Api --urls http://localhost:5002
+   ```
+
+   Each instance can open up to 100 connections (Npgsql's default pool size) and keeps them open while idle. The compose database allows 100 connections in total. With two instances, cap each pool so they fit, and so `--check-db` can still connect:
+
+   ```bash
+   dotnet run --project MeetingRooms.Api --urls http://localhost:5001 \
+     --ConnectionStrings:Default "Host=localhost;Port=5432;Database=meetingrooms;Username=meetingrooms;Password=meetingrooms;Maximum Pool Size=40"
+   ```
+
+3. Run the script:
+
+   ```bash
+   scripts/concurrency-test.sh --urls http://localhost:5001,http://localhost:5002 --check-db
+   ```
+
+   ```
+   Booking room 1 for 2041-08-11T22:00:00Z – 2041-08-11T23:00:00Z with 100 concurrent requests to: http://localhost:5001 http://localhost:5002
+   Status codes: 201: 1, 409: 99
+     http://localhost:5001 -> 201: 1, 409: 49
+     http://localhost:5002 -> 409: 50
+   OK: exactly one request succeeded.
+   Database: 0 overlapping pairs of active bookings in room 1, 1 active booking(s) in the interval.
+   ```
+
+Options (also settable through environment variables; see `--help`):
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--urls` | `http://localhost:5000` | One or more comma-separated base URLs; requests are spread round-robin |
+| `--room` | `1` | Room to book |
+| `--start`, `--end` | a random hour between 2040 and 2049 | Interval in UTC, for example `2045-01-10T09:00:00Z` |
+| `-n`, `--requests` | `100` | Number of concurrent requests |
+| `--email`, `--password` | `user1@test.com` / `User123!` | Seeded user to book as |
+| `--amount`, `--currency` | none | Offered amount, required for a paid room, for example `--room 2 --amount 50 --currency EUR` |
+| `--check-db` | off | Also query the compose database: no overlapping active bookings in the room, and exactly one in the interval |
+
+The script needs `bash` and `curl`; `--check-db` also needs `docker compose`.
+
+### Limitations
+
+- **Refunds are status-only.** `RefundRequired` marks a payment whose money has to go back, and a warning is logged. No refund is sent to the provider.
+- **Orphaned provider payments are only logged.** When a payment start loses a race, its provider-side payment is not stored. It is logged as a warning, but not voided at the provider.
+- **Connection pools under heavy contention.** Requests waiting for a room lock each hold a database connection. Npgsql's default pool size (100 per instance) and PostgreSQL's default `max_connections` (100) have to be sized together for the number of instances. Otherwise connections run out before `lock_timeout` does.
+- **The constraint migration fails on purpose for overlapping data.** Before adding the exclusion constraint, `AddBookingNoOverlapConstraint` stores `Expired` on overdue `PendingPayment` rows. If two active bookings still overlap after that, they are real double bookings and the migration fails. They have to be resolved by hand.
+- **Times come from each instance's clock.** Expiry uses the application's `TimeProvider`, read under the room lock. Clock skew between instances only shifts which request wins at a deadline; it cannot create two active bookings, because the stored status is what every instance checks.
+
+## 12. Authorization rules
 
 - **Fallback policy.** Every endpoint requires an authenticated user unless it is explicitly `[AllowAnonymous]`. Only login, the webhook and the dev-only OpenAPI document are anonymous.
 - **Booking details** (`GET /api/bookings/{id}`) and **cancellation**: owner or admin, otherwise `403`.
@@ -499,7 +700,7 @@ Both steps use `MidpointRounding.AwayFromZero`. The stored values always satisfy
 - **Single check.** All ownership checks go through `BookingAccess.EnsureOwnerOrAdmin` and `BookingAccess.EnsureOwner` (extension methods on `ICurrentUser` in Domain).
 - **403 vs 404.** The booking is loaded first, so an unknown id returns `404` and an existing booking owned by someone else returns `403`. This follows the task requirement and tells the client exactly what went wrong. The trade-off is that a user can find out that a booking id exists. Ids are sequential anyway, and nothing about the booking is revealed. Returning `404` for other users' bookings would hide that, if it ever matters.
 
-## 12. Error handling
+## 13. Error handling
 
 `DomainExceptionHandler` (an `IExceptionHandler`, with `AddProblemDetails`) maps exceptions to ProblemDetails. Every response includes a `traceId`.
 
@@ -511,31 +712,33 @@ Both steps use `MidpointRounding.AwayFromZero`. The stored values always satisfy
 | `UnsupportedCurrencyException` | `400` | Unsupported currency |
 | `ForbiddenException` | `403` | Forbidden |
 | `NotFoundException` | `404` | Resource not found |
-| `BookingConflictException` | `409` | Booking conflict |
+| `BookingConflictException` | `409` | Booking conflict. Also raised for an exclusion-constraint violation (`23P01`), an `xmin` concurrency conflict or a deadlock (`40P01`). |
 | `PaymentWindowExpiredException` | `409` | Payment window expired |
 | `InvalidPaymentStateException` | `409` | Invalid payment state |
 | `InvalidBookingStateException` | `409` | Invalid booking state |
 | `RoomUnavailableException` | `409` | Room unavailable |
 | `ExchangeRateUnavailableException` | `503` | Exchange rate unavailable |
+| `ServiceBusyException` | `503` | Service busy. A room lock was not acquired within `lock_timeout` (5 s; PostgreSQL `55P03`). |
 | Anything else | `500` | Generic ProblemDetails, without internal details |
 
 A failed login returns `401` from the controller. A missing or invalid token returns `401` from the JWT middleware.
 
-## 13. Tests
+## 14. Tests
 
 ```bash
 dotnet test
 ```
 
 Docker must be running; you do not need `docker compose`.
-- Each test class starts its own PostgreSQL 17 container with Testcontainers.
+- Each test class starts its own PostgreSQL 17 container with Testcontainers, raised to `max_connections=300` for the concurrency tests. The exceptions are `MultiInstanceBookingTests` and `RoomLockTests`: they share one container through a collection fixture (`SharedDatabaseFixture`) that runs two API hosts on it.
 - `WebApplicationFactory<Program>` runs the API in Development, so migrations and seed data are applied.
 - Each test uses its own future date, so tests do not affect each other.
+- The background expiration job is off unless a test turns it on.
 
 **No external APIs.**
 - **Exchange rates:** the factory replaces `IExchangeRateProvider` with `FakeExchangeRateProvider`, which returns a fixed rate or throws and counts its calls.
 - **Payments:** they use the in-process Mock provider. Webhooks are signed by a test helper, `MockWebhook`, which does not reuse the provider code.
-- **Time:** time-dependent tests replace `TimeProvider` with `FakeTimeProvider`.
+- **Time:** time-dependent tests, including the expiration job's timer, replace `TimeProvider` with `FakeTimeProvider`.
 
 | Test class | Covers |
 |---|---|
@@ -545,8 +748,15 @@ Docker must be running; you do not need `docker compose`.
 | `PaidBookingsApiTests` | Free room is confirmed without a price, paid room is `PendingPayment` with price and expiry, an unpaid booking blocks the slot until it expires, schedule shows only `Confirmed`, cancelling a pending booking frees the slot, double cancel `409` |
 | `PaymentsApiTests` | Success webhook confirms, failure webhook fails and frees the slot, duplicate success is a no-op, failure after success is ignored, invalid signature `400` with no change, late success → `Expired` + `RefundRequired`, start payment for another user's booking `403`, starting twice returns the same payment, schedule hides owner and financial fields, dev mock completion (other user `403`, owner and admin `200`) |
 | `CurrencyConversionApiTests` | USD at a fixed rate is converted and stored, EUR uses rate 1 without calling the provider, rate is rounded to 6 decimals first (including a midpoint case), occupied slot `409` without calling the provider, amount that does not cover the price `400`, missing amount/currency `400`, provider unavailable `503` with no booking created, unsupported currency `400`, free room ignores amount/currency, invalid amount/currency combinations `400` |
+| `ConcurrentBookingsApiTests` | 100 concurrent identical or overlapping requests, on a free and on a paid room, give one `201` and 99 `409`; exact expiry at `PaymentExpiresAt`; `503` on lock timeout; the exclusion constraint |
+| `MultiInstanceBookingTests` | The same one-winner guarantee with requests split across two API instances on one database |
+| `RoomLockTests` | Rooms are locked independently; a non-owner's cancellation gets `403` without waiting for the room lock |
+| `ConcurrentPaymentsApiTests` | Concurrent cancellation and notifications, duplicate and conflicting notifications, payment start racing cancellation, refunds on cancellation |
+| `ExpirationJobTests` | The background job stores `Expired` on overdue bookings and cancels their open payments |
 
-## 14. Assumptions
+The concurrency tests are described in more detail in [section 11](#how-the-guarantees-are-tested).
+
+## 15. Assumptions
 
 - Room prices are in EUR. Payment is always in EUR for exactly `PriceEur`.
 - The `amount` and `currency` sent with a paid booking are the payer's declared amount. They are only checked to cover the price. Any excess is not charged, refunded or stored as credit.
@@ -557,13 +767,10 @@ Docker must be running; you do not need `docker compose`.
 - An admin can view and cancel any booking but cannot pay for another user's booking.
 - A cancelled or failed booking keeps its row. Only the status changes.
 
-## 15. Known limitations
+## 16. Known limitations
 
-- **No background job for expired bookings.** Unpaid bookings stop blocking their slot through the overlap query (`PaymentExpiresAt > now`). Their status stays `PendingPayment` until a late webhook moves them to `Expired`. A scheduled job could mark them `Expired`.
-- **Overlap is checked in the application.** Two simultaneous requests for the same slot can both pass it. The external rate call sits between the check and the insert, which widens that window for paid rooms. A PostgreSQL exclusion constraint would close it at the database level:
-  `EXCLUDE USING gist ("RoomId" WITH =, tstzrange("Start", "End", '[)') WITH &&) WHERE ("Status" = 'Confirmed')`. Such a constraint cannot cover `PendingPayment`, because whether that booking holds its slot depends on the current time. A `Serializable` transaction with retry is the alternative.
 - **Mock provider only.** There is no real payment provider and no checkout page. Refunds are not executed: `RefundRequired` is only a status, plus a warning in the log.
-- **Orphaned provider payment.** If two start-payment requests race, the losing request has already created a payment at the provider, and nothing references it.
+- **Concurrency limits.** Orphaned provider payments are only logged, connection pools need sizing for heavy contention, and the constraint migration fails on purpose if existing data already overlaps. See [section 11](#limitations).
 - **Mock settings are checked late.** The Mock provider validates `CheckoutBaseUrl` and `Secret` when it is first resolved, not at startup. Only `Payments:DefaultProvider` is checked at startup. Both settings exist only in `appsettings.Development.json`.
 - **Limited user management.** There is no registration, password change, refresh token or token revocation.
 - **Dev secrets in the repository.** The JWT signing key, the mock webhook secret and the connection string are in `appsettings.Development.json`. In production they must come from environment variables or a secret store.
@@ -571,7 +778,7 @@ Docker must be running; you do not need `docker compose`.
 - **No UI.** The API is explored through Swagger UI.
 - **Room management.** Rooms cannot be created, changed or activated through the API. `IsActive` and prices come from the seed data.
 
-## 16. AI usage
+## 17. AI usage
 
 An AI coding assistant (Claude Code) was used during implementation. These are the prompts I used:
 
