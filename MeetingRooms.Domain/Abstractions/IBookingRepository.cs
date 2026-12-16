@@ -27,11 +27,11 @@ public interface IBookingRepository
     // waited for, and expired by a later call; correctness never depends on this one.
     Task<ExpirationResult> ExpireOverduePendingAsync(DateTimeOffset nowUtc, int batchSize, CancellationToken ct = default);
 
-    // In one query for all the rooms: the bookings that block a room at nowUtc (the same rule as HasActiveOverlapAsync)
-    // and overlap [from, to), ordered by room and start.
+    // In one query for the rooms of both windows: the bookings that block a room at nowUtc (the same rule as
+    // HasActiveOverlapAsync) and overlap its window's range, ordered by room and start. Two windows let rooms be read
+    // over different ranges; either may have no rooms.
     Task<IReadOnlyList<RoomBusyInterval>> GetBlockingIntervalsAsync(
-        IReadOnlyCollection<int> roomIds, DateTimeOffset from, DateTimeOffset to, DateTimeOffset nowUtc,
-        CancellationToken ct = default);
+        BlockingWindow first, BlockingWindow second, DateTimeOffset nowUtc, CancellationToken ct = default);
 
     Task<IReadOnlyList<Booking>> GetConfirmedForRoomInRangeAsync(int roomId, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default);
 

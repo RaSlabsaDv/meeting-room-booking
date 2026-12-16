@@ -98,6 +98,20 @@ public sealed partial class RoomAvailabilityApiTests
         response.Sort.Should().Be(echoed);
     }
 
+    // The values are sent as written, already URL-encoded.
+    [Theory]
+    [InlineData("", "time")]
+    [InlineData("%20", "time")]
+    [InlineData("%20cost%20", "cost")]
+    public async Task BlankSort_IsTheDefault_AndSurroundingSpacesAreIgnored(string requested, string echoed)
+    {
+        var day = BaseDay.AddDays(42);
+
+        var response = await SearchAsync(_client, At(day, "09:00"), At(day, "10:00"), 60, 1, NewLocation(), sort: requested);
+
+        response.Sort.Should().Be(echoed);
+    }
+
     [Fact]
     public async Task LaterTime_OffersTheNearestSlotsAfterTheRange_WhenTheRangeIsFull()
     {
@@ -161,6 +175,32 @@ public sealed partial class RoomAvailabilityApiTests
 
         response.Results.Should().BeEmpty();
         response.Alternatives.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task LaterTime_WhenOneYearFromNowCutsTheSevenDaysShort_OffersOnlySlotsBeforeIt()
+    {
+        await using var rooms = new RoomScope(factory.ConnectionString);
+        // Starts on the previous quarter hour, so the cap falls on the grid.
+        var realNow = DateTimeOffset.UtcNow;
+        var clock = new FakeTimeProvider(realNow.AddTicks(-(realNow.UtcTicks % TimeSpan.FromMinutes(15).Ticks)));
+        var client = await factory.WithFakeTime(clock).CreateAuthenticatedClientAsync(TestUsers.User1);
+        var cap = clock.GetUtcNow().AddYears(1);
+        var to = cap.AddDays(-1);
+        var from = to.AddHours(-2);
+
+        // Booked through the range and the day after it, except its last 75 minutes: an hour starts there at
+        // cap - 75 and cap - 60 only. Without the cap, cap - 45 would be offered as a third.
+        var location = NewLocation();
+        var room = await rooms.AddAsync(location, Crowd);
+        await InsertBookingAsync(room, from, cap.AddMinutes(-75));
+
+        var response = await SearchAsync(client, from, to, 60, Crowd, location);
+
+        response.Results.Should().BeEmpty();
+        response.Alternatives.Select(a => (a.Reason, a.Start, a.End)).Should().Equal(
+            ("LaterTime", cap.AddMinutes(-75), cap.AddMinutes(-15)),
+            ("LaterTime", cap.AddMinutes(-60), cap));
     }
 
     [Theory]

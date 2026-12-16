@@ -100,6 +100,31 @@ public sealed class SlotMergeTests
         expensive.Read.Should().Be(0);
     }
 
+    [Theory]
+    [InlineData(AvailabilitySort.Time)]
+    [InlineData(AvailabilitySort.Cost)]
+    [InlineData(AvailabilitySort.CapacityFit)]
+    public void ARoomWithoutSlots_AmongOthers_IsSkipped(AvailabilitySort sort)
+    {
+        // The empty room ranks first by every key, so a merge that queued it would be noticed.
+        var empty = Room(4, 0m, 0);
+
+        var merged = SlotMerge.Merge([A, empty, C], sort).ToList();
+
+        merged.Should().NotContain(x => x.Room.RoomId == empty.RoomId);
+        Labels(merged).Should().Equal(Labels(SlotMerge.Merge([A, C], sort)));
+        Labels(merged).Should().HaveCount(4);
+    }
+
+    [Theory]
+    [InlineData(AvailabilitySort.Time)]
+    [InlineData(AvailabilitySort.Cost)]
+    [InlineData(AvailabilitySort.CapacityFit)]
+    public void ASingleRoom_YieldsItsSlotsInOrder(AvailabilitySort sort)
+    {
+        Labels(SlotMerge.Merge([B], sort)).Should().Equal("B 09:00", "B 09:15", "B 09:30");
+    }
+
     [Fact]
     public void Merge_OfNoRooms_IsEmpty()
     {

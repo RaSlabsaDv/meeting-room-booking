@@ -36,6 +36,8 @@ public sealed class RoomAvailabilityService(
     public static readonly TimeSpan LaterTimeWindow = TimeSpan.FromDays(7);
     public const decimal OverBudgetTolerance = 1.2m;
     public const int MaxAlternativesPerReason = 3;
+    // A safeguard: with three reasons of at most three each, at most 9 can be offered today. It keeps the response
+    // bounded if a reason is added or the per-reason cap is raised.
     public const int MaxAlternatives = 10;
 
     public async Task<AvailabilityResult> SearchAsync(AvailabilitySearch search, CancellationToken ct = default)
@@ -77,13 +79,17 @@ public sealed class RoomAvailabilityService(
                     elsewhere.Add(priced);
             }
 
-            // Later times are looked for only in matching rooms, so only they need bookings past `to`.
-            var roomIds = matching.Concat(overBudget).Concat(elsewhere).Select(r => r.Room.Id).ToList();
-            var bookingsTo = matching.Count > 0 && laterEnd > to ? laterEnd : to;
+            // Later times are looked for only in matching rooms, so only they need bookings past `to`. Over-budget
+            // and other-location rooms are offered only inside the range, so they are read up to `to`, and not at
+            // all when the range has already passed: then they cannot offer anything.
+            var matchingWindow = new BlockingWindow(
+                matching.Select(r => r.Room.Id).ToList(), from, matching.Count > 0 ? laterEnd : to);
+            var othersWindow = new BlockingWindow(
+                now < to ? overBudget.Concat(elsewhere).Select(r => r.Room.Id).ToList() : [], from, to);
 
-            busy = roomIds.Count == 0
+            busy = matchingWindow.RoomIds.Count == 0 && othersWindow.RoomIds.Count == 0
                 ? []
-                : await bookings.GetBlockingIntervalsAsync(roomIds, from, bookingsTo, now, txCt);
+                : await bookings.GetBlockingIntervalsAsync(matchingWindow, othersWindow, now, txCt);
         }, ct);
 
         var busyByRoom = busy.ToLookup(b => b.RoomId, b => new TimeInterval(b.Start, b.End));

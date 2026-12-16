@@ -46,17 +46,19 @@ public sealed class BookingRepository(AppDbContext db) : IBookingRepository
             .Where(BlocksAt(nowUtc))
             .AnyAsync(b => b.RoomId == roomId && b.Start < end && start < b.End, ct);
 
-    // RoomId = ANY(@roomIds): one array parameter, so the SQL is the same for any number of rooms.
+    // RoomId = ANY(@ids): one array parameter per window, so the SQL is the same for any number of rooms, and an
+    // empty window simply matches nothing.
     public async Task<IReadOnlyList<RoomBusyInterval>> GetBlockingIntervalsAsync(
-        IReadOnlyCollection<int> roomIds, DateTimeOffset from, DateTimeOffset to, DateTimeOffset nowUtc,
-        CancellationToken ct = default)
+        BlockingWindow first, BlockingWindow second, DateTimeOffset nowUtc, CancellationToken ct = default)
     {
-        var ids = roomIds.ToArray();
+        var (firstIds, firstFrom, firstTo) = (first.RoomIds.ToArray(), first.From, first.To);
+        var (secondIds, secondFrom, secondTo) = (second.RoomIds.ToArray(), second.From, second.To);
 
         return await db.Bookings
             .AsNoTracking()
             .Where(BlocksAt(nowUtc))
-            .Where(b => ids.Contains(b.RoomId) && b.Start < to && from < b.End)
+            .Where(b => (firstIds.Contains(b.RoomId) && b.Start < firstTo && firstFrom < b.End)
+                        || (secondIds.Contains(b.RoomId) && b.Start < secondTo && secondFrom < b.End))
             .OrderBy(b => b.RoomId)
             .ThenBy(b => b.Start)
             .Select(b => new RoomBusyInterval(b.RoomId, b.Start, b.End))
