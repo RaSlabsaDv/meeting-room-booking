@@ -8,7 +8,13 @@ public sealed record AvailabilitySearch(
     TimeSpan Duration,
     int Participants,
     string? Location = null,
-    decimal? MaxBudgetEur = null);
+    decimal? MaxBudgetEur = null,
+    AvailabilitySort Sort = AvailabilitySort.Time,
+    int Limit = AvailabilitySearch.DefaultLimit)
+{
+    public const int DefaultLimit = 50;
+    public const int MaxLimit = 200;
+}
 
 // One concrete room and time at which the meeting fits. CostEur is the full price a booking of this slot is charged.
 public sealed record SlotSuggestion(
@@ -22,5 +28,15 @@ public sealed record SlotSuggestion(
     decimal CostEur,
     bool IsPaid);
 
-// The suggestions, ordered by start and then room, and how many there were before the cap was applied.
-public sealed record AvailabilityResult(IReadOnlyList<SlotSuggestion> Suggestions, int TotalCount);
+// A slot that does not meet the whole request, offered only when nothing does, and why.
+public sealed record AlternativeSuggestion(SlotSuggestion Slot, AlternativeReason Reason);
+
+// The first Limit suggestions in the requested order, how many there are in all, and alternatives when there are
+// no suggestions at all.
+public sealed record AvailabilityResult(
+    IReadOnlyList<SlotSuggestion> Suggestions,
+    int TotalCount,
+    IReadOnlyList<AlternativeSuggestion> Alternatives)
+{
+    public bool HasMore => TotalCount > Suggestions.Count;
+}

@@ -19,11 +19,19 @@ public static class FreeSlotFinder
         TimeSpan duration,
         IEnumerable<TimeInterval> blocking)
     {
-        ArgumentNullException.ThrowIfNull(blocking);
+        EnsureValidDuration(duration);
+        return EnumerateSlots(FindGaps(from, to, now, blocking), duration).ToList();
+    }
 
-        if (duration <= TimeSpan.Zero || duration > MaxDuration || duration.Ticks % Step.Ticks != 0)
-            throw new ArgumentException(
-                $"Duration must be a multiple of {Step.TotalMinutes} minutes, from {Step} to {MaxDuration}.", nameof(duration));
+    // The free parts of [max(from, now), to) that no blocking interval overlaps, in UTC, ordered and disjoint.
+    // Compute them once per room, then count or enumerate slots of any duration from them.
+    public static IReadOnlyList<TimeInterval> FindGaps(
+        DateTimeOffset from,
+        DateTimeOffset to,
+        DateTimeOffset now,
+        IEnumerable<TimeInterval> blocking)
+    {
+        ArgumentNullException.ThrowIfNull(blocking);
 
         if (to <= from)
             throw new ArgumentException("The search window must end after it starts.", nameof(to));
@@ -31,17 +39,48 @@ public static class FreeSlotFinder
         var windowStart = Max(from, now).ToUniversalTime();
         var windowEnd = to.ToUniversalTime();
 
-        var slots = new List<TimeInterval>();
         if (windowStart >= windowEnd)
-            return slots;
+            return [];
 
-        foreach (var gap in FreeGaps(windowStart, windowEnd, Merge(Clip(blocking, windowStart, windowEnd))))
+        return FreeGaps(windowStart, windowEnd, Merge(Clip(blocking, windowStart, windowEnd))).ToList();
+    }
+
+    // The slots of the given duration in the gaps, ordered by start, produced lazily: a caller that stops early
+    // never pays for the rest.
+    public static IEnumerable<TimeInterval> EnumerateSlots(IReadOnlyList<TimeInterval> gaps, TimeSpan duration)
+    {
+        ArgumentNullException.ThrowIfNull(gaps);
+        EnsureValidDuration(duration);
+
+        return Enumerate();
+
+        IEnumerable<TimeInterval> Enumerate()
         {
-            for (var start = CeilToQuarter(gap.Start); start + duration <= gap.End; start += Step)
-                slots.Add(new TimeInterval(start, start + duration));
+            foreach (var gap in gaps)
+            {
+                for (var start = CeilToQuarter(gap.Start); start + duration <= gap.End; start += Step)
+                    yield return new TimeInterval(start, start + duration);
+            }
+        }
+    }
+
+    // How many slots EnumerateSlots would produce, computed per gap without producing them.
+    public static int CountSlots(IReadOnlyList<TimeInterval> gaps, TimeSpan duration)
+    {
+        ArgumentNullException.ThrowIfNull(gaps);
+        EnsureValidDuration(duration);
+
+        var count = 0;
+        foreach (var gap in gaps)
+        {
+            var first = CeilToQuarter(gap.Start);
+            var room = gap.End - duration - first;
+
+            if (room >= TimeSpan.Zero)
+                count = checked(count + (int)(room.Ticks / Step.Ticks) + 1);
         }
 
-        return slots;
+        return count;
     }
 
     // The value itself if it is already on a UTC quarter hour, otherwise the next quarter hour, in UTC.
@@ -112,4 +151,11 @@ public static class FreeSlotFinder
     private static DateTimeOffset Max(DateTimeOffset a, DateTimeOffset b) => a >= b ? a : b;
 
     private static DateTimeOffset Min(DateTimeOffset a, DateTimeOffset b) => a <= b ? a : b;
+
+    private static void EnsureValidDuration(TimeSpan duration)
+    {
+        if (duration <= TimeSpan.Zero || duration > MaxDuration || duration.Ticks % Step.Ticks != 0)
+            throw new ArgumentException(
+                $"Duration must be a multiple of {Step.TotalMinutes} minutes, from {Step} to {MaxDuration}.", nameof(duration));
+    }
 }

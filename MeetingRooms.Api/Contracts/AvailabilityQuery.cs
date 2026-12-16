@@ -10,4 +10,10 @@ public sealed class AvailabilityQuery
     public int? Participants { get; init; }
     public string? Location { get; init; }
     public decimal? MaxBudgetEur { get; init; }
+
+    // time (default), cost or capacityFit, in any case.
+    public string? Sort { get; init; }
+
+    // 1 to 200, default 50.
+    public int? Limit { get; init; }
 }

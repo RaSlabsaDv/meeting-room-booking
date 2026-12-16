@@ -16,7 +16,7 @@ namespace MeetingRooms.IntegrationTests;
 // GET /api/rooms/availability. Each test inserts its rooms into a location of its own, so the seed rooms and the
 // rooms of other tests never show up in its results. Searches must end within a year from now, so dates are relative
 // to today: each test uses its own day after BaseDay.
-public sealed class RoomAvailabilityApiTests(MeetingRoomsApiFactory factory) : IClassFixture<MeetingRoomsApiFactory>, IAsyncLifetime
+public sealed partial class RoomAvailabilityApiTests(MeetingRoomsApiFactory factory) : IClassFixture<MeetingRoomsApiFactory>, IAsyncLifetime
 {
     private static readonly DateOnly BaseDay = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(30);
 
@@ -229,7 +229,7 @@ public sealed class RoomAvailabilityApiTests(MeetingRoomsApiFactory factory) : I
     }
 
     [Fact]
-    public async Task TwentyRoomsOverThirtyDays_ReturnTheTwoHundredEarliestSlots_AndTheExactTotal_WithTwoQueries()
+    public async Task TwentyRoomsOverThirtyDays_EachSortReturnsTheBruteForceOrder_AndTheExactTotal_WithTwoQueries()
     {
         var counter = new CommandCounter();
         var app = factory.WithWebHostBuilder(b =>
@@ -240,53 +240,82 @@ public sealed class RoomAvailabilityApiTests(MeetingRoomsApiFactory factory) : I
         var smallDay = BaseDay.AddDays(20);
         await InsertRoomAsync(smallLocation, capacity: 4);
 
+        // Costs (0 or 10.00) and capacities (4 to 7) vary, so every sort key matters.
         var largeLocation = NewLocation();
         var largeFrom = BaseDay.AddDays(100);
-        var busy = new Dictionary<int, List<(DateTimeOffset Start, DateTimeOffset End)>>();
+        var rooms = new List<(int Id, decimal Cost, int Surplus, List<(DateTimeOffset Start, DateTimeOffset End)> Busy)>();
         for (var r = 0; r < 20; r++)
         {
-            var room = await InsertRoomAsync(largeLocation, capacity: 4, pricePerHourEur: r % 2 == 0 ? null : 10m);
-            busy[room] = [];
+            var capacity = 4 + r % 4;
+            var paid = r % 2 == 1;
+            var room = await InsertRoomAsync(largeLocation, capacity, pricePerHourEur: paid ? 10m : null);
+            var busy = new List<(DateTimeOffset, DateTimeOffset)>();
             for (var d = r % 3; d < 30; d += 3)
             {
                 var (start, end) = (At(largeFrom.AddDays(d), "10:00"), At(largeFrom.AddDays(d), "11:30"));
                 await InsertBookingAsync(room, start, end);
-                busy[room].Add((start, end));
+                busy.Add((start, end));
             }
+
+            rooms.Add((room, paid ? 10.00m : 0m, capacity - 1, busy));
         }
 
         counter.Reset();
         var small = await SearchAsync(client, At(smallDay, "09:00"), At(smallDay.AddDays(1), "09:00"), 60, 1, smallLocation);
         var smallCommands = counter.Commands;
-
-        var (from, to) = (At(largeFrom, "00:00"), At(largeFrom.AddDays(30), "00:00"));
-        counter.Reset();
-        var large = await SearchAsync(client, from, to, 60, 1, largeLocation);
-        var largeCommands = counter.Commands;
-
-        // Expected by brute force, independently of FreeSlotFinder: every quarter of every room, kept if an hour
-        // from there fits before `to` and overlaps none of that room's bookings.
-        var expected = busy
-            .SelectMany(room => Enumerable.Range(0, (int)((to - from).TotalMinutes / 15))
-                .Select(i => from.AddMinutes(15 * i))
-                .Where(start => start.AddHours(1) <= to
-                                && !room.Value.Any(b => b.Start < start.AddHours(1) && start < b.End))
-                .Select(start => (Start: start, RoomId: room.Key)))
-            .OrderBy(s => s.Start)
-            .ThenBy(s => s.RoomId)
-            .ToList();
-
-        large.TotalCount.Should().Be(expected.Count);
-        large.Results.Select(s => (s.Start, s.RoomId)).Should().Equal(expected.Take(200));
-        large.Results[^1].Start.Should().Be(expected[199].Start);
-        large.Results.Select(s => s.RoomId).Distinct().Should().HaveCountGreaterThan(1);
         small.TotalCount.Should().Be(93);
 
-        // Two queries (rooms, then the blocking bookings of all of them), after the statement that makes the
-        // transaction read-only. Nothing depends on the number of rooms, bookings or slots.
-        Queries(smallCommands).Should().HaveCount(2);
-        Queries(largeCommands).Should().HaveCount(2);
-        largeCommands.Should().Equal(smallCommands);
+        // Expected by brute force, independently of FreeSlotFinder and SlotMerge: every quarter of every room, kept if
+        // an hour from there fits before `to` and overlaps none of that room's bookings.
+        var (from, to) = (At(largeFrom, "00:00"), At(largeFrom.AddDays(30), "00:00"));
+        var all = rooms
+            .SelectMany(room => Enumerable.Range(0, (int)((to - from).TotalMinutes / 15))
+                .Select(i => from.AddMinutes(15 * i))
+                .Where(start => start.AddHours(1) <= to && !room.Busy.Any(b => b.Start < start.AddHours(1) && start < b.End))
+                .Select(start => (Start: start, room.Id, room.Cost, room.Surplus)))
+            .ToList();
+
+        var expectedBySort = new Dictionary<string, List<(DateTimeOffset Start, int RoomId)>>
+        {
+            ["time"] = all.OrderBy(x => x.Start).ThenBy(x => x.Cost).ThenBy(x => x.Surplus).ThenBy(x => x.Id).Select(x => (x.Start, x.Id)).ToList(),
+            ["cost"] = all.OrderBy(x => x.Cost).ThenBy(x => x.Start).ThenBy(x => x.Surplus).ThenBy(x => x.Id).Select(x => (x.Start, x.Id)).ToList(),
+            ["capacityFit"] = all.OrderBy(x => x.Surplus).ThenBy(x => x.Start).ThenBy(x => x.Cost).ThenBy(x => x.Id).Select(x => (x.Start, x.Id)).ToList()
+        };
+
+        foreach (var (sort, expected) in expectedBySort)
+        {
+            counter.Reset();
+            var large = await SearchAsync(client, from, to, 60, 1, largeLocation, sort: sort, limit: 200);
+
+            large.Sort.Should().Be(sort);
+            large.TotalCount.Should().Be(all.Count);
+            large.HasMore.Should().BeTrue();
+            large.Results.Select(s => (s.Start, s.RoomId)).Should().Equal(expected.Take(200), $"sort={sort}");
+            large.Results.Select(s => s.RoomId).Distinct().Should().HaveCountGreaterThan(1);
+            large.Alternatives.Should().BeEmpty();
+
+            // Two queries (rooms, then the blocking bookings of all of them), after the statement that makes the
+            // transaction read-only. Nothing depends on the number of rooms, bookings, slots or the sort.
+            Queries(counter.Commands).Should().HaveCount(2);
+            counter.Commands.Should().Equal(smallCommands);
+        }
+
+        // The default limit returns the first 50 of the same order, and the same total.
+        var defaultLimit = await SearchAsync(client, from, to, 60, 1, largeLocation);
+        defaultLimit.Limit.Should().Be(50);
+        defaultLimit.Results.Select(s => (s.Start, s.RoomId)).Should().Equal(expectedBySort["time"].Take(50));
+        defaultLimit.TotalCount.Should().Be(all.Count);
+
+        // With alternatives in play (nothing matches in a fully booked room) the queries stay the same.
+        var fullLocation = NewLocation();
+        var fullRoom = await InsertRoomAsync(fullLocation, capacity: 4);
+        await InsertBookingAsync(fullRoom, At(smallDay, "09:00"), At(smallDay, "17:00"));
+        counter.Reset();
+        var withAlternatives = await SearchAsync(client, At(smallDay, "09:00"), At(smallDay, "17:00"), 60, 1, fullLocation);
+
+        withAlternatives.TotalCount.Should().Be(0);
+        withAlternatives.Alternatives.Should().NotBeEmpty();
+        counter.Commands.Should().Equal(smallCommands);
         smallCommands.Should().HaveCount(3).And.Contain("SET TRANSACTION READ ONLY");
     }
 
@@ -385,13 +414,15 @@ public sealed class RoomAvailabilityApiTests(MeetingRoomsApiFactory factory) : I
 
     private static async Task<AvailabilityResponse> SearchAsync(
         HttpClient client, DateTimeOffset from, DateTimeOffset to, int durationMinutes, int participants,
-        string location, decimal? maxBudgetEur = null)
+        string location, decimal? maxBudgetEur = null, string? sort = null, int? limit = null)
     {
         var url = "/api/rooms/availability" +
                   $"?from={Iso(from)}&to={Iso(to)}" +
                   $"&durationMinutes={durationMinutes}&participants={participants}" +
                   $"&location={Uri.EscapeDataString(location)}" +
-                  (maxBudgetEur is { } budget ? $"&maxBudgetEur={budget.ToString(CultureInfo.InvariantCulture)}" : "");
+                  (maxBudgetEur is { } budget ? $"&maxBudgetEur={budget.ToString(CultureInfo.InvariantCulture)}" : "") +
+                  (sort is null ? "" : $"&sort={sort}") +
+                  (limit is null ? "" : $"&limit={limit}");
 
         var response = await client.GetAsync(url);
         response.StatusCode.Should().Be(HttpStatusCode.OK);

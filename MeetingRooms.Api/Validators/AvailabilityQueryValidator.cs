@@ -63,6 +63,14 @@ public sealed class AvailabilityQueryValidator : AbstractValidator<AvailabilityQ
         RuleFor(x => x.MaxBudgetEur)
             .GreaterThanOrEqualTo(0)
             .When(x => x.MaxBudgetEur is not null);
+
+        RuleFor(x => x.Sort)
+            .Must(s => AvailabilitySortNames.TryParse(s, out _))
+            .WithMessage($"'Sort' must be one of: {AvailabilitySortNames.All}.");
+
+        RuleFor(x => x.Limit)
+            .InclusiveBetween(1, AvailabilitySearch.MaxLimit)
+            .When(x => x.Limit is not null);
     }
 
     // To - From, or null while either one is not a valid instant.

@@ -41,4 +41,16 @@ public static class TestRooms
         command.Parameters.AddWithValue("status", status);
         await command.ExecuteNonQueryAsync();
     }
+
+    public static async Task DeactivateRoomsAsync(string connectionString, IReadOnlyCollection<int> roomIds)
+    {
+        if (roomIds.Count == 0)
+            return;
+
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("""UPDATE rooms SET "IsActive" = false WHERE "Id" = ANY(@ids)""", connection);
+        command.Parameters.AddWithValue("ids", roomIds.ToArray());
+        await command.ExecuteNonQueryAsync();
+    }
 }
