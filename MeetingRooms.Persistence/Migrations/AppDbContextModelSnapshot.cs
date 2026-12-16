@@ -209,7 +209,7 @@ namespace MeetingRooms.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_rooms_capacity_positive", "\"Capacity\" > 0");
 
-                            t.HasCheckConstraint("ck_rooms_price_positive", "\"PricePerHourEur\" IS NULL OR \"PricePerHourEur\" > 0");
+                            t.HasCheckConstraint("ck_rooms_price_minimum", "\"PricePerHourEur\" IS NULL OR \"PricePerHourEur\" >= 1.00");
                         });
 
                     b.HasData(

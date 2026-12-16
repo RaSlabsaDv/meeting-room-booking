@@ -1,4 +1,6 @@
+using System.Linq.Expressions;
 using MeetingRooms.Domain.Abstractions;
+using MeetingRooms.Domain.Availability;
 using MeetingRooms.Domain.Entities;
 using MeetingRooms.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
@@ -32,15 +34,36 @@ public sealed class BookingRepository(AppDbContext db) : IBookingRepository
         return rows.SingleOrDefault();
     }
 
+    // The one rule for whether a booking holds its slot at nowUtc, shared by every query that needs it:
+    // Confirmed, or PendingPayment whose payment window has not ended yet.
+    private static Expression<Func<Booking, bool>> BlocksAt(DateTimeOffset nowUtc) =>
+        b => b.Status == BookingStatus.Confirmed ||
+             (b.Status == BookingStatus.PendingPayment && b.PaymentExpiresAt > nowUtc);
+
     public Task<bool> HasActiveOverlapAsync(
         int roomId, DateTimeOffset start, DateTimeOffset end, DateTimeOffset nowUtc, CancellationToken ct = default) =>
-        db.Bookings.AnyAsync(b =>
-            b.RoomId == roomId &&
-            (b.Status == BookingStatus.Confirmed ||
-             (b.Status == BookingStatus.PendingPayment && b.PaymentExpiresAt > nowUtc)) &&
-            b.Start < end &&
-            start < b.End,
-            ct);
+        db.Bookings
+            .Where(BlocksAt(nowUtc))
+            .AnyAsync(b => b.RoomId == roomId && b.Start < end && start < b.End, ct);
+
+    // RoomId = ANY(@ids): one array parameter per window, so the SQL is the same for any number of rooms, and an
+    // empty window simply matches nothing.
+    public async Task<IReadOnlyList<RoomBusyInterval>> GetBlockingIntervalsAsync(
+        BlockingWindow first, BlockingWindow second, DateTimeOffset nowUtc, CancellationToken ct = default)
+    {
+        var (firstIds, firstFrom, firstTo) = (first.RoomIds.ToArray(), first.From, first.To);
+        var (secondIds, secondFrom, secondTo) = (second.RoomIds.ToArray(), second.From, second.To);
+
+        return await db.Bookings
+            .AsNoTracking()
+            .Where(BlocksAt(nowUtc))
+            .Where(b => (firstIds.Contains(b.RoomId) && b.Start < firstTo && firstFrom < b.End)
+                        || (secondIds.Contains(b.RoomId) && b.Start < secondTo && secondFrom < b.End))
+            .OrderBy(b => b.RoomId)
+            .ThenBy(b => b.Start)
+            .Select(b => new RoomBusyInterval(b.RoomId, b.Start, b.End))
+            .ToListAsync(ct);
+    }
 
     // Both expiration queries bypass the change tracker: a Booking or Payment already tracked by this context keeps
     // its old Status. Each is one statement, so a booking and its payments change together. Rows are locked in

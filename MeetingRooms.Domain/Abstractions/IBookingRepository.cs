@@ -1,3 +1,4 @@
+using MeetingRooms.Domain.Availability;
 using MeetingRooms.Domain.Entities;
 
 namespace MeetingRooms.Domain.Abstractions;
@@ -25,6 +26,12 @@ public interface IBookingRepository
     // so no statement holds many row locks. Bookings another transaction holds locked are skipped rather than
     // waited for, and expired by a later call; correctness never depends on this one.
     Task<ExpirationResult> ExpireOverduePendingAsync(DateTimeOffset nowUtc, int batchSize, CancellationToken ct = default);
+
+    // In one query for the rooms of both windows: the bookings that block a room at nowUtc (the same rule as
+    // HasActiveOverlapAsync) and overlap its window's range, ordered by room and start. Two windows let rooms be read
+    // over different ranges; either may have no rooms.
+    Task<IReadOnlyList<RoomBusyInterval>> GetBlockingIntervalsAsync(
+        BlockingWindow first, BlockingWindow second, DateTimeOffset nowUtc, CancellationToken ct = default);
 
     Task<IReadOnlyList<Booking>> GetConfirmedForRoomInRangeAsync(int roomId, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default);
 

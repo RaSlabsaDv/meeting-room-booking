@@ -11,6 +11,8 @@ public sealed class Room
     public bool IsActive { get; private set; }
     public decimal? PricePerHourEur { get; private set; }
 
+    public const decimal MinPricePerHourEur = 1.00m;
+
     public bool IsPaid => PricePerHourEur is not null;
 
     private Room() { }
@@ -35,8 +37,11 @@ public sealed class Room
 
         location = string.IsNullOrWhiteSpace(location) ? null : location.Trim();
 
-        if (pricePerHourEur <= 0)
-            throw new DomainValidationException("Room price per hour must be greater than zero, or null for a free room.");
+        // At 1.00 EUR per hour even the shortest booking (15 minutes) costs 0.25 EUR, so a paid booking never rounds
+        // to a price of 0.00 that no payment could be started for.
+        if (pricePerHourEur < MinPricePerHourEur)
+            throw new DomainValidationException(
+                $"Room price per hour must be at least {MinPricePerHourEur:0.00} EUR, or null for a free room.");
 
         return new Room(name, capacity, location, pricePerHourEur);
     }
