@@ -5,6 +5,7 @@ An ASP.NET Core Web API for booking meeting rooms.
 ## 1. Overview
 
 - **Rooms.** Authenticated users can list rooms and see a room's daily schedule.
+- **Availability search.** Authenticated users can find rooms and start times where a meeting fits, filtered by seats, location and budget, sorted by time, cost or capacity fit, with alternatives when nothing fits; see [section 12](#12-room-availability-search).
 - **Bookings with ownership.** Every booking belongs to the user who created it. Only the owner or an admin can view it in full or cancel it.
 - **JWT authentication.** Users log in with an email and password and get a bearer token. Every endpoint except login and the payment webhook needs that token.
 - **Paid rooms.** A room has an optional hourly price in EUR. A booking in a free room is confirmed at once. A booking in a paid room waits for payment within a payment window.
@@ -25,10 +26,11 @@ MeetingRooms.Api ─────────► MeetingRooms.Domain ◄───
 
 | Project | Responsibility |
 |---|---|
-| **MeetingRooms.Domain** | Entities (`Room`, `Booking`, `Payment`, `User`) and their invariants, enums, domain exceptions, abstractions (repositories, `IUnitOfWork`, `IRoomLock`, `ICurrentUser`, `IPaymentProvider`, `IPaymentProviderResolver`, `IExchangeRateProvider`), domain services (`BookingService`, `RoomService`, `PaymentService`, `CurrencyConverter`), the ownership checks (`Authorization/BookingAccess`) and `BookingOptions`. It references only `Microsoft.Extensions.*` abstractions (DI, Options, Logging), not EF Core or ASP.NET Core. |
+| **MeetingRooms.Domain** | Entities (`Room`, `Booking`, `Payment`, `User`) and their invariants, enums, domain exceptions, abstractions (repositories, `IUnitOfWork`, `IRoomLock`, `ICurrentUser`, `IPaymentProvider`, `IPaymentProviderResolver`, `IExchangeRateProvider`), domain services (`BookingService`, `RoomService`, `PaymentService`, `CurrencyConverter`, `RoomAvailabilityService`), the availability algorithms (`Availability/FreeSlotFinder`, `Availability/SlotMerge`), the ownership checks (`Authorization/BookingAccess`) and `BookingOptions`. It references only `Microsoft.Extensions.*` abstractions (DI, Options, Logging), not EF Core or ASP.NET Core. |
 | **MeetingRooms.Persistence** | EF Core `AppDbContext` for PostgreSQL, entity configurations, seed data (rooms, users), migrations, the repository implementations, the unit of work and room lock, and the translation of PostgreSQL concurrency errors into domain exceptions. |
 | **MeetingRooms.Integrations** | External providers: `MockPaymentProvider` with its `PaymentProviderResolver`, and `FrankfurterExchangeRateProvider`, a typed `HttpClient`. |
 | **MeetingRooms.Api** | Controllers, minimal-API mock payment endpoint, DTOs, FluentValidation validators, JWT authentication, `HttpCurrentUser`, the global exception handler, the background expiration job and DI setup. Controllers contain no business rules. |
+| **MeetingRooms.UnitTests** | Fast tests of the domain without a database: the slot finder, slot counting and merging, the search service's queries, pricing and room invariants. |
 | **MeetingRooms.IntegrationTests** | End-to-end tests against a real PostgreSQL started by Testcontainers. |
 
 **Where business rules live**
@@ -145,6 +147,7 @@ A request without a valid token to a non-anonymous endpoint returns `401` with a
 |---|---|---|---|---|
 | `POST` | `/api/auth/login` | Anonymous | Exchange email and password for a JWT | `200`, `400`, `401` |
 | `GET` | `/api/rooms` | Authenticated | List all rooms, with price and `isPaid` | `200`, `401` |
+| `GET` | `/api/rooms/availability?from=…&to=…&durationMinutes=…&participants=…` | Authenticated | Find rooms and start times where a meeting fits, optionally by `location` and `maxBudgetEur`, with `sort` and `limit`. See [section 12](#12-room-availability-search). | `200`, `400`, `401` |
 | `GET` | `/api/rooms/{roomId}/bookings?date=YYYY-MM-DD` | Authenticated | Confirmed bookings of the room that overlap the UTC day, ordered by start. Reduced fields. | `200`, `400`, `401`, `404` |
 | `POST` | `/api/bookings` | Authenticated | Create a booking owned by the current user. Paid rooms need `amount` + `currency`. | `201`, `400`, `401`, `404`, `409`, `503` |
 | `GET` | `/api/bookings/{id}` | Owner/Admin | Full booking, including price and conversion data | `200`, `401`, `403`, `404` |
@@ -380,6 +383,7 @@ Any other transition throws `InvalidBookingStateException` and returns `409`. `P
 **Price and payment window.**
 - `PriceEur = hours × PricePerHourEur`. Partial hours are charged pro rata, and the result is rounded to cents with `MidpointRounding.AwayFromZero`.
 - `PaymentExpiresAt = now + Booking:PaymentWindow`, which is 15 minutes by default.
+- A room's `PricePerHourEur` is either null (a free room) or at least 1.00 EUR (`Room.MinPricePerHourEur`). The entity rejects a lower price, and the database check `ck_rooms_price_minimum` enforces the same rule. So every booking in a paid room, even a short one, costs more than 0.00 EUR.
 
 **Which bookings block a slot.** A booking blocks its slot if it is `Confirmed`, or if it is `PendingPayment` with `PaymentExpiresAt > now`. Two bookings overlap when `existing.Start < new.End && new.Start < existing.End`, so back-to-back bookings are allowed. An unpaid booking stops blocking its slot exactly when its window passes.
 - **Expiry is stored in two ways.** A new booking for an overlapping interval stores `Expired` on it under the room lock, before its own insert. The background job stores it on the rest.
@@ -695,7 +699,203 @@ The script needs `bash` and `curl`; `--check-db` also needs `docker compose`.
 - **The constraint migration fails on purpose for overlapping data.** Before adding the exclusion constraint, `AddBookingNoOverlapConstraint` stores `Expired` on overdue `PendingPayment` rows. If two active bookings still overlap after that, they are real double bookings and the migration fails. They have to be resolved by hand.
 - **Times come from each instance's clock.** Expiry uses the application's `TimeProvider`, read under the room lock. Clock skew between instances only shifts which request wins at a deadline; it cannot create two active bookings, because the stored status is what every instance checks.
 
-## 12. Authorization rules
+## 12. Room availability search
+
+`GET /api/rooms/availability` (authenticated) answers the question "where and when can this meeting take place?". Given a time range, a meeting length and a number of participants, it returns concrete room and start-time pairs where the meeting fits, with the price a booking of that slot would be charged. Optional filters narrow it to a location and a budget. When nothing fits, it suggests close alternatives instead.
+
+Booking stays a separate step: a suggested slot is booked with `POST /api/bookings` as usual.
+
+### Request
+
+```http
+GET /api/rooms/availability?from=2027-03-10T09:00:00Z&to=2027-03-10T12:00:00Z&durationMinutes=60&participants=6&location=Floor%201&maxBudgetEur=25&sort=cost&limit=3
+Authorization: Bearer <token>
+```
+
+| Parameter | Required | Rules |
+|---|---|---|
+| `from`, `to` | yes | ISO 8601 date and time with `Z` or an explicit offset, for example `2027-03-10T09:00:00Z` or `2027-03-10T11:00:00%2B02:00`. A `+` must be URL-encoded as `%2B`; an unencoded `+` arrives as a space and the value is rejected. A value without an offset is rejected rather than read in the server's time zone. `from` must not be before `2000-01-01T00:00:00Z`; `to` must be after `from` and at most 1 year from now. The range is at most 30 days. |
+| `durationMinutes` | yes | 15 to 1440 (24 hours), a multiple of 15, and not longer than the range. |
+| `participants` | yes | At least 1. Only rooms with at least this many seats are considered. |
+| `location` | no | Exact match, ignoring case and surrounding spaces; at most 200 characters after trimming. A blank value means any location. Rooms without a location never match a given location. |
+| `maxBudgetEur` | no | The most the whole meeting may cost, in EUR, inclusive. At least 0. `0` returns free rooms only. |
+| `sort` | no | `time` (default), `cost` or `capacityFit`. Case and surrounding spaces are ignored; a blank value means `time`. Anything else is rejected. |
+| `limit` | no | 1 to 200, default 50. The maximum number of results returned. |
+
+An invalid request returns `400` with `ValidationProblemDetails`. Its `errors` are keyed by parameter name, for example `"Sort": ["'Sort' must be one of: time, cost, capacityFit."]`. Without a token the endpoint returns `401`.
+
+### How slots are found
+
+- **Rooms.** Only active rooms with enough seats, in the requested location and within the budget.
+- **Start times** lie on the 15-minute UTC grid (`:00`, `:15`, `:30`, `:45`). Every real-world UTC offset is a multiple of 15 minutes, so these are local quarter hours too. Within one room, slots start every 15 minutes and may overlap each other; each is a separate option.
+- **Half-open intervals.** A slot `[start, start + duration)` fits when it lies inside `[from, to)` and overlaps no blocking booking. A slot may end exactly when a booking starts or when the range ends, and start exactly when a booking ends.
+- **No past slots.** If the range has already started, the first slot is the first quarter hour at or after the current time. A range entirely in the past returns no results.
+- **The same blocking rule as booking creation.** A booking blocks its room if it is `Confirmed`, or `PendingPayment` with `PaymentExpiresAt` later than now. `Expired`, `Cancelled` and `PaymentFailed` bookings never block. An unpaid booking stops blocking exactly at `PaymentExpiresAt`, whether or not the background job has stored `Expired` yet (see [section 8](#8-booking-lifecycle)).
+- **Bookings across midnight.** Search works on continuous time, not calendar days. A booking from 23:00 to 01:00 blocks both the end of one day and the start of the next, and a range may span several days.
+
+### Cost
+
+`costEur` is the full price of the meeting. It uses the same calculation as a booking, `Booking.CalculatePrice`: hours × `PricePerHourEur`, partial hours pro rata, rounded to cents with `MidpointRounding.AwayFromZero`. Booking a suggested slot is charged exactly that amount. A free room costs `0` and has `isPaid: false`.
+
+A paid room costs at least 1.00 EUR per hour (`Room.MinPricePerHourEur`, enforced by the entity and by the database check `ck_rooms_price_minimum`). Even the shortest meeting in a paid room therefore costs more than 0.00 EUR, which is what makes `maxBudgetEur=0` mean "free rooms only".
+
+### Sort orders
+
+Surplus is `capacity - participants`: the number of seats left empty. Every order ends with the room id, so equal keys always come back in the same order.
+
+| `sort` | Order |
+|---|---|
+| `time` (default) | start, then cost, then surplus, then room id |
+| `cost` | cost, then start, then surplus, then room id |
+| `capacityFit` | surplus, then start, then cost, then room id |
+
+`capacityFit` puts the room that fits the group most closely first, so large rooms stay free for large groups. A room with exactly as many seats as participants has surplus 0.
+
+### Response
+
+`200 OK` for the request above, with the seeded rooms and no bookings on that day:
+
+```json
+{
+  "from": "2027-03-10T09:00:00+00:00",
+  "to": "2027-03-10T12:00:00+00:00",
+  "durationMinutes": 60,
+  "participants": 6,
+  "sort": "cost",
+  "limit": 3,
+  "totalCount": 18,
+  "hasMore": true,
+  "results": [
+    {
+      "roomId": 1,
+      "roomName": "Room1",
+      "capacity": 10,
+      "location": "Floor 1",
+      "start": "2027-03-10T09:00:00+00:00",
+      "end": "2027-03-10T10:00:00+00:00",
+      "durationMinutes": 60,
+      "costEur": 0,
+      "isPaid": false
+    },
+    {
+      "roomId": 1,
+      "roomName": "Room1",
+      "capacity": 10,
+      "location": "Floor 1",
+      "start": "2027-03-10T09:15:00+00:00",
+      "end": "2027-03-10T10:15:00+00:00",
+      "durationMinutes": 60,
+      "costEur": 0,
+      "isPaid": false
+    },
+    {
+      "roomId": 1,
+      "roomName": "Room1",
+      "capacity": 10,
+      "location": "Floor 1",
+      "start": "2027-03-10T09:30:00+00:00",
+      "end": "2027-03-10T10:30:00+00:00",
+      "durationMinutes": 60,
+      "costEur": 0,
+      "isPaid": false
+    }
+  ],
+  "alternatives": []
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `from`, `to` | The requested range, in UTC |
+| `sort`, `limit` | The order and limit used, `sort` in its canonical spelling |
+| `totalCount` | The number of all matching slots, before `limit` is applied |
+| `hasMore` | `true` when `totalCount` is larger than the number of `results` |
+| `results` | The first `limit` matching slots in the requested order |
+| `alternatives` | Suggestions when nothing matches; otherwise an empty array |
+
+Results contain room data only. Search shows that a slot is taken, including by a booking still waiting for payment, but never by whom or why.
+
+### Alternatives
+
+Alternatives appear **only when there are no results** (`totalCount` is 0), and they are never mixed into `results`. Each one has the same fields as a result plus `reason`:
+
+| `reason` | When it is used | What it offers |
+|---|---|---|
+| `LaterTime` | Some room matches seats, location and budget, but none is free in the range | Slots in the same rooms that start at or after `to` and end within 7 days after `to`, but never beyond 1 year from now |
+| `OverBudget` | `maxBudgetEur` is given | Rooms in the requested location, inside the range, costing more than the budget but at most 20% more (`cost <= maxBudgetEur × 1.2`, inclusive) |
+| `OtherLocation` | `location` is given | Rooms in other locations or without a location, inside the range and within the budget |
+
+- **Limits.** At most 3 alternatives per reason, at most 10 in total. Reasons come in the order of the table, and within a reason the selected `sort` applies.
+- **Always usable.** Every alternative has enough seats and the requested duration.
+- **No duplicates.** A room belongs to at most one reason, and later times lie outside the range.
+- **Naming.** Reason names are PascalCase (`LaterTime`), while sort names are camelCase (`capacityFit`).
+
+For example, 12 participants in `Floor 1` for 3 hours with a budget of 50 EUR: Room1 seats only 10, and Room2 costs 60.00 EUR, exactly 20% over the budget. The response is:
+
+```json
+{
+  "from": "2027-03-10T09:00:00+00:00",
+  "to": "2027-03-10T12:00:00+00:00",
+  "durationMinutes": 180,
+  "participants": 12,
+  "sort": "time",
+  "limit": 50,
+  "totalCount": 0,
+  "hasMore": false,
+  "results": [],
+  "alternatives": [
+    {
+      "roomId": 2,
+      "roomName": "Room2",
+      "capacity": 15,
+      "location": "Floor 1",
+      "start": "2027-03-10T09:00:00+00:00",
+      "end": "2027-03-10T12:00:00+00:00",
+      "durationMinutes": 180,
+      "costEur": 60,
+      "isPaid": true,
+      "reason": "OverBudget"
+    }
+  ]
+}
+```
+
+### Consistency
+
+- **One snapshot.** Both queries of a search run in one `REPEATABLE READ`, read-only transaction (`IUnitOfWork.ExecuteReadOnlyAsync`), so the rooms and their bookings are read at the same moment.
+- **No locks.** Search takes no room lock and never blocks a booking, a cancellation or a payment.
+- **Advisory results.** A slot can be taken between the search and the booking. Booking it then returns `409 Booking conflict` through the usual locked create path (see [section 11](#11-concurrency-and-booking-integrity)).
+- **Same clock.** The current time comes from the application's `TimeProvider`, the same one booking creation uses, so search and booking agree on when an unpaid booking stops blocking.
+
+### Performance
+
+- **A constant number of SQL commands.** Besides beginning and committing its transaction, every search sends the same three commands, however many rooms, bookings or slots there are, and whatever the sort or alternatives:
+  1. a statement that makes the transaction read-only;
+  2. one `SELECT` of the active rooms with enough seats;
+  3. one `SELECT` of the blocking bookings of all rooms that can appear, with the room ids passed as array parameters (`"RoomId" = ANY(@ids)`).
+- **Bookings are read only as far as needed.** Rooms that can appear in `results` or as `LaterTime` alternatives are read up to the later-time horizon. Rooms that can only be `OverBudget` or `OtherLocation` alternatives are read only up to `to`, and not at all when the range has passed. When no room matches, nothing is read past `to`.
+- **Location and budget are applied in memory.** Rooms that miss them can still be alternatives, and the cost must be the exact amount a booking is charged.
+- **Slots are counted, not listed.** Each room's free gaps are computed once. `totalCount` is computed arithmetically per gap, without producing the slots.
+- **Only the returned slots are produced.** Each room yields its slots lazily in start order, and a k-way merge (a priority queue holding one slot per room) produces them in the requested order. For `cost` and `capacityFit`, rooms are grouped by cost or surplus and the groups are merged one after another, so a group that is not reached is never read. Taking `limit` results reads at most `limit` slots plus one per room. A 30-day search over hundreds of free rooms therefore does not build or sort hundreds of thousands of slots.
+
+### Search tests
+
+- **Unit tests** (`MeetingRooms.UnitTests`, no database):
+  - `FreeSlotFinderTests`: the slot finder;
+  - `SlotCountingTests`: counting agrees with listing;
+  - `SlotMergeTests`: each order with its tie-breakers;
+  - `RoomAvailabilityServiceTests`: the exact rooms and ranges passed to the bookings query.
+- **Integration tests** (`RoomAvailabilityApiTests`): run against PostgreSQL. They cover:
+  - the acceptance example and the blocking rules;
+  - the filters and validation;
+  - sorting, limit and alternatives;
+  - the constant query count.
+
+  A brute-force check over 20 rooms and 30 days compares every sort with an independent calculation.
+
+See [section 15](#15-tests) for the full list.
+
+## 13. Authorization rules
 
 - **Fallback policy.** Every endpoint requires an authenticated user unless it is explicitly `[AllowAnonymous]`. Only login, the webhook and the dev-only OpenAPI document are anonymous.
 - **Booking details** (`GET /api/bookings/{id}`) and **cancellation**: owner or admin, otherwise `403`.
@@ -705,7 +905,7 @@ The script needs `bash` and `curl`; `--check-db` also needs `docker compose`.
 - **Single check.** All ownership checks go through `BookingAccess.EnsureOwnerOrAdmin` and `BookingAccess.EnsureOwner` (extension methods on `ICurrentUser` in Domain).
 - **403 vs 404.** The booking is loaded first, so an unknown id returns `404` and an existing booking owned by someone else returns `403`. This is a deliberate choice: it tells the client exactly what went wrong. The trade-off is that a user can find out that a booking id exists. Ids are sequential anyway, and nothing about the booking is revealed. Returning `404` for other users' bookings would hide that, if it ever matters.
 
-## 13. Error handling
+## 14. Error handling
 
 `DomainExceptionHandler` (an `IExceptionHandler`, with `AddProblemDetails`) maps exceptions to ProblemDetails. Every response includes a `traceId`.
 
@@ -728,16 +928,29 @@ The script needs `bash` and `curl`; `--check-db` also needs `docker compose`.
 
 A failed login returns `401` from the controller. A missing or invalid token returns `401` from the JWT middleware.
 
-## 14. Tests
+## 15. Tests
 
 ```bash
 dotnet test
 ```
 
-Docker must be running; you do not need `docker compose`.
+The suite has two projects: 86 unit tests in `MeetingRooms.UnitTests` and 135 integration tests in `MeetingRooms.IntegrationTests`. A theory counts once per case.
+
+**Unit tests** run in memory, without Docker. Run them alone with `dotnet test MeetingRooms.UnitTests`.
+
+| Test class | Covers |
+|---|---|
+| `FreeSlotFinderTests` | The acceptance example, quarter-hour grid, half-open intervals (back-to-back slots, last slot ending exactly at `to`), bookings across midnight, overlapping, touching and unsorted bookings merged, bookings reaching outside the window clipped, `now` inside or after the window, other UTC offsets, invalid durations and windows |
+| `SlotCountingTests` | Counting slots per gap and listing them lazily agree with the slot finder: gaps shorter than or exactly as long as the meeting, off-grid gap starts and ends, `now` inside a gap, a 30-day window |
+| `SlotMergeTests` | Each sort order with all its tie-breakers, the merge equal to a full sort of 40 random rooms (fixed seed), reading only as far as the caller takes (endless slot streams), later cost groups never read, a room without slots, a single room, no rooms |
+| `RoomAvailabilityServiceTests` | With a fake booking repository: the exact rooms and ranges the bookings query receives for a search with results, a search where no room matches, the 1-year cap and a range in the past |
+| `BookingPriceTests` | Pro-rata pricing, midpoint rounding, and `Booking.CalculatePrice` giving the same price as a created booking |
+| `RoomTests` | The minimum price of 1.00 EUR per hour, free rooms without a price, the shortest booking in the cheapest paid room costing more than 0 |
+
+**Integration tests** need Docker; you do not need `docker compose`.
 - Each test class starts its own PostgreSQL 17 container with Testcontainers, raised to `max_connections=300` for the concurrency tests. The exceptions are `MultiInstanceBookingTests` and `RoomLockTests`: they share one container through a collection fixture (`SharedDatabaseFixture`) that runs two API hosts on it. Both hosts run in the test process; `scripts/concurrency-test.sh` checks two separate processes.
 - `WebApplicationFactory<Program>` runs the API in Development, so migrations and seed data are applied.
-- Each test uses its own future date, so tests do not affect each other.
+- Each test uses its own future date, so tests do not affect each other. Availability tests also give each test its own random location. Tests whose alternatives look at other locations instead search for 1000 participants, which no other room seats, and deactivate their rooms when they end.
 - The background expiration job is off unless a test turns it on.
 
 **No external APIs.**
@@ -749,6 +962,7 @@ Docker must be running; you do not need `docker compose`.
 |---|---|
 | `AuthApiTests` | Login success, case-insensitive email, wrong password and unknown email (same `401`), empty password `400`, and that the issued token identifies the user |
 | `RoomsApiTests` | Room list and schedule need a token (`401`) and are available to a regular user |
+| `RoomAvailabilityApiTests` | Availability search. The acceptance example with end, duration and cost; the blocking rules (pending payment exactly until `PaymentExpiresAt`; expired, cancelled and failed bookings never block); no past slots; bookings across midnight. Filters by seats, location (blank, trimmed, rooms without a location), budget (`0` = free rooms only) and active rooms; a suggested slot booked at the suggested cost. Validation of every parameter, including the date bounds and offsets. Each sort with its tie-breakers, case-insensitive and blank `sort`, `limit` with `totalCount` and `hasMore`, and every alternative rule: the 7-day horizon and the 1-year cap, the 20% budget edge, other locations, caps, never too small. A brute-force check of every sort over 20 rooms and 30 days, and the same three SQL commands for every search, with and without alternatives. `401` without a token. |
 | `BookingsApiTests` | Create (`201`, Location, appears in schedule), overlap `409`, back-to-back `201`, cancel frees the slot, owner = current user, `401` without a token, ownership on cancel and on `GET` (other user `403`, owner and admin `200`), unknown id `404` |
 | `PaidBookingsApiTests` | Free room is confirmed without a price, paid room is `PendingPayment` with price and expiry, an unpaid booking blocks the slot until it expires, schedule shows only `Confirmed`, cancelling a pending booking frees the slot, double cancel `409` |
 | `PaymentsApiTests` | Success webhook confirms, failure webhook fails and frees the slot, duplicate success is a no-op, failure after success is ignored, invalid signature `400` with no change, late success → `Expired` + `RefundRequired`, start payment for another user's booking `403`, starting twice returns the same payment, schedule hides owner and financial fields, dev mock completion (other user `403`, owner and admin `200`) |
@@ -761,18 +975,19 @@ Docker must be running; you do not need `docker compose`.
 
 The concurrency tests are described in more detail in [section 11](#how-the-guarantees-are-tested).
 
-## 15. Assumptions
+## 16. Assumptions
 
 - Room prices are in EUR. Payment is always in EUR for exactly `PriceEur`.
 - The `amount` and `currency` sent with a paid booking are the payer's declared amount. They are only checked to cover the price. Any excess is not charged, refunded or stored as credit.
 - Partial hours are charged pro rata.
 - All times are UTC. The schedule date is a UTC day, `[date 00:00, date+1 00:00)`.
+- Availability search offers start times on the UTC quarter hour. A meeting is offered only if it fits entirely inside the requested range.
 - Bookings in the past are allowed.
 - Users and the Admin role come only from the seed data.
 - An admin can view and cancel any booking but cannot pay for another user's booking.
 - A cancelled or failed booking keeps its row. Only the status changes.
 
-## 16. Known limitations
+## 17. Known limitations
 
 - **Mock provider only.** There is no real payment provider and no checkout page. Refunds are not executed: `RefundRequired` is only a status, plus a warning in the log.
 - **Concurrency limits.** Orphaned provider payments are only logged, connection pools need sizing for heavy contention, and the constraint migration fails on purpose if existing data already overlaps. See [section 11](#limitations).
@@ -780,9 +995,10 @@ The concurrency tests are described in more detail in [section 11](#how-the-guar
 - **Limited user management.** There is no registration, password change, refresh token or token revocation.
 - **Dev secrets in the repository.** The JWT signing key, the mock webhook secret and the connection string are in `appsettings.Development.json`. In production they must come from environment variables or a secret store.
 - **Rates are not cached.** Frankfurter rates are reference rates, blended across sources by default, and every paid booking in a non-EUR currency makes one HTTP call.
+- **Search results are advisory.** They are read without locks, so a suggested slot can be taken before it is booked; the booking then returns `409`. Later-time alternatives start at or after `to`. A meeting that would start inside the range and end after it is offered neither as a result nor as an alternative.
 - **No UI.** The API is explored through Swagger UI.
 - **Room management.** Rooms cannot be created, changed or activated through the API. `IsActive` and prices come from the seed data.
 
-## 17. AI usage
+## 18. AI usage
 
 How an AI coding assistant was used during development, with the prompts, is described in [docs/AI_USAGE.md](docs/AI_USAGE.md).
